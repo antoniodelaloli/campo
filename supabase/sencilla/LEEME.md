@@ -22,6 +22,7 @@ Cada finca va con **su propio Supabase** (del dueño de la finca) y **su propio 
    ```
 
 7. Los datos de su finca (finca, zonas, personas, fechas clave de cada año) van en un `datos_inicial.sql` propio, sacado del resumen de su ChatGPT. **No** se guarda en este repositorio: es de él.
+8. **Plano de las fincas:** con las referencias SIGPAC de sus parcelas se descargan los contornos (servicio público `sigpac-hubcloud.es/servicioconsultassigpac/query/recinfo/{prov}/{mun}/0/0/{pol}/{par}/{rec}.geojson`, desde una pestaña del visor de SIGPAC) y se guardan en `recintos_sigpac` (migración 0028). El inicio los dibuja en el estilo pixel de Campo; cada zona se coloca en su recinto por `zonas.recinto_sigpac`.
 
 > El plan gratuito de Supabase pausa el proyecto tras una semana sin uso. El aviso diario (cron de Vercel) lo consulta cada mañana y lo mantiene despierto.
 
