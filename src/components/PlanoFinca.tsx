@@ -45,7 +45,7 @@ function Chincheta({ x, y, color, titulo, href }: { x: number; y: number; color:
 
 const MARGEN = 24;
 
-function Cartel({ x, y, texto, activa }: { x: number; y: number; texto: string; activa?: boolean }) {
+export function Cartel({ x, y, texto, activa }: { x: number; y: number; texto: string; activa?: boolean }) {
   const ancho = Math.max(50, texto.length * 8 + 16);
   return (
     <g>
@@ -67,7 +67,7 @@ function Cartel({ x, y, texto, activa }: { x: number; y: number; texto: string; 
 }
 
 /** Barra de escala con una medida redonda (10, 20, 50, 100… m). */
-function Escala({ x, y, mpu }: { x: number; y: number; mpu: number }) {
+export function Escala({ x, y, mpu }: { x: number; y: number; mpu: number }) {
   const objetivo = 90 * mpu; // ~90 unidades de dibujo
   const metros = [10, 20, 25, 50, 100, 200, 250, 500].reduce((m, c) => (c <= objetivo ? c : m), 10);
   const largo = metros / mpu;
@@ -83,7 +83,7 @@ function Escala({ x, y, mpu }: { x: number; y: number; mpu: number }) {
   );
 }
 
-function Norte({ x, y }: { x: number; y: number }) {
+export function Norte({ x, y }: { x: number; y: number }) {
   return (
     <g transform={`translate(${x},${y})`} pointerEvents="none">
       <circle r={15} fill="#f6e7c1" stroke="#3b2a1a" strokeWidth={1.5} opacity={0.92} />

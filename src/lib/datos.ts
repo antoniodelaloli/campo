@@ -1,6 +1,7 @@
 // Consultas a Supabase. Reciben el cliente ya autenticado (RLS aplica siempre).
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { normalizar, type Lugar, type TipoTarea } from "@/lib/texto";
+import type { FincaPlano } from "@/components/PlanoSigpac";
 
 type Cliente = SupabaseClient;
 type Fiabilidad = "medido" | "declarado" | "pendiente";
@@ -557,4 +558,17 @@ export async function cargarHitos(supabase: Cliente, hasta: string) {
     return { hitos: [] as Hito[], error: falta ? null : error.message, falta };
   }
   return { hitos: data ?? [], error: null, falta: false };
+}
+
+/**
+ * Recintos SIGPAC y zonas de cada finca, para dibujar su plano (versión sencilla).
+ * Si la base de datos aún no tiene la función (migración 0028), devuelve lista vacía.
+ */
+export async function cargarPlanoFincas(supabase: Cliente): Promise<FincaPlano[]> {
+  const { data, error } = await supabase.rpc("plano_fincas");
+  if (error) {
+    console.error("[plano_fincas]", error.message);
+    return [];
+  }
+  return ((data as FincaPlano[] | null) ?? []).filter((f) => f.recintos.length > 0);
 }

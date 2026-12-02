@@ -11,6 +11,7 @@ import {
   cargarAvisos,
   cargarFincas,
   cargarHitos,
+  cargarPlanoFincas,
   cargarIncidenciasAbiertas,
   cargarTareasAbiertas,
   cargarTratamientos,
@@ -22,6 +23,7 @@ import { FilaAgenda } from "@/components/LoQueViene";
 import { PrevisionFumigar } from "@/app/tratamientos/PrevisionFumigar";
 import { puntosPrevision } from "@/lib/alertas-tiempo";
 import { ApuntarDiario } from "@/app/diario/ApuntarDiario";
+import { PlanoSigpac } from "@/components/PlanoSigpac";
 
 // Página privada: se genera en cada petición (depende de la sesión).
 export const instant = false;
@@ -181,13 +183,14 @@ async function InicioSencillo() {
   const hoy = hoyISO();
   const hasta = sumarDias(hoy, 14);
 
-  const [{ fincas }, { tareas }, incidencias, avisos, { tratamientos }, { hitos }] = await Promise.all([
+  const [{ fincas }, { tareas }, incidencias, avisos, { tratamientos }, { hitos }, planos] = await Promise.all([
     cargarFincas(supabase),
     cargarTareasAbiertas(supabase),
     cargarIncidenciasAbiertas(supabase),
     cargarAvisos(supabase),
     cargarTratamientos(supabase),
     cargarHitos(supabase, hasta),
+    cargarPlanoFincas(supabase),
   ]);
 
   const agenda = construirAgenda({ hitos, tratamientos, hoy, hasta });
@@ -207,6 +210,19 @@ async function InicioSencillo() {
         </h1>
         <p className="text-tinta-suave first-letter:uppercase">{fechaLarga(hoy)}</p>
       </header>
+
+      {planos.length > 0 && (
+        <Panel titulo={planos.length > 1 ? "Tus fincas" : planos[0].nombre}>
+          <div className={`grid gap-4 ${planos.length > 1 ? "md:grid-cols-2" : ""}`}>
+            {planos.map((p) => (
+              <div key={p.finca_id} className="flex flex-col gap-1.5">
+                {planos.length > 1 && <h3 className="font-bold">{p.nombre}</h3>}
+                <PlanoSigpac finca={p} />
+              </div>
+            ))}
+          </div>
+        </Panel>
+      )}
 
       {fincas.length === 0 && (
         <p className="ficha-pendiente p-3 text-sm">
