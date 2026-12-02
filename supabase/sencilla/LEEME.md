@@ -33,6 +33,7 @@ Cada finca va con **su propio Supabase** (del dueño de la finca) y **su propio 
 | `NEXT_PUBLIC_EDICION` | `sencilla` |
 | `NEXT_PUBLIC_NOMBRE_APP` | nombre que sale arriba (p. ej. `El Olivar`) |
 | `FINCAS_TIEMPO` | `Nombre de la finca:lat,lon` (varias con `;`) |
+| `NEXT_PUBLIC_AVISO_HORA` | hora del aviso de la mañana, de 6 a 10 (por defecto 7:50, como Campo). Las coordenadas salen de SIGPAC: `sigpac-hubcloud.es/servicioconsultassigpac/query/recinfo/{prov}/{mun}/0/0/{pol}/{par}/{rec}.geojson` |
 | `NEXT_PUBLIC_SUPABASE_URL` | Project Settings → API |
 | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Project Settings → API Keys (`sb_publishable_…`) |
 | `SUPABASE_SECRET_KEY` | Project Settings → API Keys (`sb_secret_…`) |

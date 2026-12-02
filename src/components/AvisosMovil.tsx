@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState, useTransition } from "react";
 import { desactivarSuscripcion, enviarPrueba, guardarSuscripcion } from "@/app/avisos/push-actions";
+import { AVISO_TEXTO } from "@/lib/edicion";
 
 // Botón «Avisarme en este móvil». Registra el service worker (/sw.js),
 // pide permiso, apunta el móvil en Supabase y permite mandar un aviso de prueba.
@@ -163,7 +164,7 @@ export function AvisosMovil() {
   return (
     <div className="flex flex-col gap-2.5 text-sm">
       <p className="text-tinta-suave">
-        Cada mañana a las 7:50 te avisa de las fechas clave que tocan (una semana antes, el día antes y el mismo día,
+        Cada mañana a las {AVISO_TEXTO} te avisa de las fechas clave que tocan (una semana antes, el día antes y el mismo día,
         o lo que pongas en «Avisar») y de las tareas apuntadas para ese día. Los lunes, repaso de la semana.
       </p>
 
