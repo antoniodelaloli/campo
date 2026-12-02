@@ -5,15 +5,16 @@ import { enviarAUsuario } from "@/lib/push";
 import { resumenDelDia } from "@/lib/resumen-avisos";
 import { previsionFincas } from "@/lib/alertas-tiempo";
 import { datoDelDia } from "@/lib/dato-del-dia";
-import { SENCILLA } from "@/lib/edicion";
+import { AVISO_HORA, AVISO_TEXTO, SENCILLA } from "@/lib/edicion";
 import { hoyISO, sumarDias } from "@/lib/texto";
 
-// Aviso de cada mañana, a las 7:50 (hora de España). Lo llama el cron de Vercel
-// (vercel.json) con la cabecera «Authorization: Bearer CRON_SECRET». Sin esa
-// cabecera, 401.
-// El cron va en hora UTC, así que hay dos (5:50 y 6:50 UTC): en invierno vale el
-// segundo y en verano el primero. Solo se envía si en Madrid son las 7 y pico
-// (con ?forzar=1 se envía a cualquier hora, para probar).
+// Aviso de cada mañana, a las 7:50 (hora de España) o a la hora que diga
+// NEXT_PUBLIC_AVISO_HORA (versión sencilla, p. ej. las 9:00). Lo llama el cron de
+// Vercel (vercel.json) con la cabecera «Authorization: Bearer CRON_SECRET». Sin
+// esa cabecera, 401.
+// El cron va en hora UTC y pasa varias veces por la mañana (5:50, 6:50, 7:00 y
+// 8:00 UTC), para cubrir invierno y verano. Solo se envía si en Madrid es la hora
+// elegida (con ?forzar=1 se envía a cualquier hora, para probar).
 // Se puede ejecutar más de una vez al día: cada persona recibe como mucho
 // un aviso diario (lo controla la tabla envios_push).
 
@@ -32,8 +33,8 @@ export async function GET(request: Request) {
     new Intl.DateTimeFormat("es-ES", { timeZone: "Europe/Madrid", hour: "2-digit", hourCycle: "h23" }).format(new Date()),
   );
   const forzar = new URL(request.url).searchParams.get("forzar") === "1";
-  if (horaMadrid !== 7 && !forzar) {
-    return Response.json({ enviado: false, motivo: `En Madrid son las ${horaMadrid} h: el aviso sale a las 7:50` });
+  if (horaMadrid !== AVISO_HORA && !forzar) {
+    return Response.json({ enviado: false, motivo: `En Madrid son las ${horaMadrid} h: el aviso sale a las ${AVISO_TEXTO}` });
   }
 
   try {

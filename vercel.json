@@ -8,6 +8,14 @@
     {
       "path": "/api/avisos/diario",
       "schedule": "50 6 * * *"
+    },
+    {
+      "path": "/api/avisos/diario",
+      "schedule": "0 7 * * *"
+    },
+    {
+      "path": "/api/avisos/diario",
+      "schedule": "0 8 * * *"
     }
   ]
 }

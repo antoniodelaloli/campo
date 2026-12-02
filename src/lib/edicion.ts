@@ -9,6 +9,8 @@
 //   NEXT_PUBLIC_NOMBRE_APP=El Olivar    → nombre que sale arriba (por defecto «Campo»)
 //   FINCAS_TIEMPO=Mi finca:37.81,-1.14  → puntos para el tiempo (solo servidor).
 //                                         Varios, separados por «;».
+//   NEXT_PUBLIC_AVISO_HORA=9            → hora (de España) del aviso de la mañana.
+//                                         Por defecto, 7:50. Con otra hora, a en punto.
 // Sirve en servidor y en cliente.
 
 export const SENCILLA = process.env.NEXT_PUBLIC_EDICION === "sencilla";
@@ -47,3 +49,16 @@ export function puntosTiempoSencilla(texto = process.env.FINCAS_TIEMPO ?? ""): P
     })
     .filter((p): p is PuntoTiempoFinca => p !== null);
 }
+
+/**
+ * Hora (en España) del aviso de la mañana. Campo: 7:50 (por defecto). Otra finca
+ * puede elegir otra con NEXT_PUBLIC_AVISO_HORA (de 6 a 10, a en punto). El cron
+ * de vercel.json pasa a esas horas y la ruta solo envía si coincide.
+ */
+export const AVISO_HORA = (() => {
+  const h = Number(process.env.NEXT_PUBLIC_AVISO_HORA);
+  return Number.isInteger(h) && h >= 6 && h <= 10 ? h : 7;
+})();
+
+/** «7:50» o «9:00»: para los textos de la app. */
+export const AVISO_TEXTO = AVISO_HORA === 7 ? "7:50" : `${AVISO_HORA}:00`;
