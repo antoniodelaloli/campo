@@ -7,7 +7,10 @@ import { createClient } from "@/lib/supabase/server";
 
 export async function cerrarSesion() {
   const supabase = await createClient();
-  await supabase.auth.signOut();
+  // Solo este navegador. El cierre «global» (el de por defecto) también tumba la
+  // sesión del conector de ChatGPT o Claude, que luego falla con
+  // «Refresh Token Not Found» hasta que se vuelve a conectar.
+  await supabase.auth.signOut({ scope: "local" });
   redirect("/login");
 }
 
