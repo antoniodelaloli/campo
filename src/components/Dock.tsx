@@ -13,13 +13,14 @@ const SECCIONES_COMPLETA = [
   { href: "/cosecha", label: "Cosecha", icono: "M4 12c0-4 4-7 8-7s8 3 8 7-4 7-8 7-8-3-8-7z M2 12h2 M20 12h2" },
 ];
 
-// Versión sencilla: lo básico (sin mapa, agua, tratamientos ni cosecha)
+// Versión sencilla: lo básico (sin mapa, agua ni tratamientos) y su cosecha
 const SECCIONES_SENCILLA = [
   { href: "/", label: "Hoy", icono: "M3 11l9-7 9 7 M5 10v10h14V10 M10 20v-5h4v5" },
   { href: "/tareas", label: "Tareas", icono: SECCIONES_COMPLETA[1].icono },
   { href: "/calendario", label: "Agenda", icono: SECCIONES_COMPLETA[2].icono },
   { href: "/diario", label: "Diario", icono: "M5 3h11l3 3v15H5z M8 8h8 M8 12h8 M8 16h5" },
   { href: "/ideas", label: "Ideas", icono: "M9 18h6 M10 21h4 M12 3a6 6 0 0 0-4 10.5c.7.7 1 1.5 1 2.5h6c0-1 .3-1.8 1-2.5A6 6 0 0 0 12 3z" },
+  { href: "/cosecha", label: "Cosecha", icono: SECCIONES_COMPLETA[5].icono },
 ];
 
 const SECCIONES = SENCILLA ? SECCIONES_SENCILLA : SECCIONES_COMPLETA;
