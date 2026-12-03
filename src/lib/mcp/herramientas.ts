@@ -20,6 +20,16 @@ import { datoDelDia } from "@/lib/dato-del-dia";
 import { construirAgenda, cuentaAtras, NOMBRE_TIPO_HITO, TIPOS_HITO } from "@/lib/agenda";
 import { esFechaISO, hoyISO, normalizar, sumarDias } from "@/lib/texto";
 import { ejemplo, NOMBRE_APP, SENCILLA } from "@/lib/edicion";
+import {
+  campanaDeFecha,
+  cargarCosecha,
+  comparativa,
+  listaCampanas,
+  porParcela,
+  porVariedad,
+  totalesCampana,
+  variacion,
+} from "@/lib/cosecha-tabla";
 
 // Herramientas del conector de Campo para ChatGPT y Claude.
 // Todas trabajan con el cliente de Supabase del usuario que inició sesión:
@@ -61,12 +71,16 @@ Cómo usar estas herramientas:
 - AVISOS (fugas, averías, plagas, árboles a revisar): apúntalos con «apuntar_incidencia».
 - IDEAS: está atento a lo que cuenta aunque divague. Si suelta una idea, reflexión, duda, plan o algo aprendido sobre la finca que merezca la pena recordar (sin fecha ni trabajo concreto), guárdala tú con «apuntar_idea» SIN preguntar y con detectada=true; al final de tu respuesta dile en una línea «📝 Apuntado en la libreta de ideas: …». No guardes saludos, quejas sueltas ni cosas que ya estén apuntadas (si dudas, mira «buscar_ideas»). Si es una tarea o una fecha, eso sí pregúntalo antes. Solo lo de la finca: nada personal ni familiar.
 - PREGUNTAS PARA COMPLETAR LA FINCA (códigos como FIN-01, RIE-02): antes de empezar mira «preguntas_contestadas» para no repetir. Hazlas de una en una y, en cuanto conteste cada una, guárdala con «guardar_respuesta» SIN pedir permiso y di solo «✅ Guardada». Si dice «no lo sé», guárdala igual con seguridad «no_sabe».
-- Si pregunta qué día se puede fumigar o tratar, si hace viento o si va a granizar, usa «tiempo_para_fumigar». Con viento no se fumiga: el caldo se lo lleva el aire.`;
+- Si pregunta qué día se puede fumigar o tratar, si hace viento o si va a granizar, usa «tiempo_para_fumigar». Con viento no se fumiga: el caldo se lo lleva el aire.
+- COSECHA Y FACTURAS (kilos, precios, lo facturado, compradores, cobros, «¿cuánto saqué de navelinas el año pasado?», comparar campañas): usa «cosecha». Para apuntar una factura o liquidación usa «apuntar_cosecha»: una llamada por variedad (y, si da el reparto por parcela, una por parcela con desglose=true). Repite antes lo que vas a guardar y espera el sí. Importes SIN IVA: si te da la cifra con IVA, pregúntale.`;
 
 export const INSTRUCCIONES = SENCILLA ? INSTRUCCIONES_SENCILLA : INSTRUCCIONES_COMPLETA;
 
 /** Herramientas que la versión sencilla no tiene (agua y tratamientos). */
 const SOLO_COMPLETA = new Set(["agua", "tratamientos", "apuntar_nivel_pantano", "apuntar_lectura_contador"]);
+
+/** Herramientas que solo tiene la versión sencilla (su cosecha va en la tabla «cosecha»). */
+const SOLO_SENCILLA = new Set(["cosecha", "apuntar_cosecha"]);
 
 type Resultado = { content: { type: "text"; text: string }[]; isError?: boolean };
 
@@ -121,10 +135,11 @@ function porcentaje(nivel: number | null, tope: number | null) {
 
 export function registrarHerramientas(servidor: McpServer, ctx: ContextoAgente) {
   const { supabase } = ctx;
-  // En la versión sencilla no se registran las herramientas de agua y tratamientos.
+  // En la versión sencilla no se registran las herramientas de agua y tratamientos;
+  // en la completa, las de cosecha de la sencilla.
   const server = {
     registerTool: ((nombre: string, ...resto: unknown[]) =>
-      SENCILLA && SOLO_COMPLETA.has(nombre)
+      (SENCILLA && SOLO_COMPLETA.has(nombre)) || (!SENCILLA && SOLO_SENCILLA.has(nombre))
         ? undefined
         : (servidor.registerTool as (...a: unknown[]) => unknown)(nombre, ...resto)) as McpServer["registerTool"],
   };
@@ -1005,6 +1020,181 @@ export function registrarHerramientas(servidor: McpServer, ctx: ContextoAgente) 
           quien: (i.profiles as unknown as { nombre: string | null } | null)?.nombre ?? null,
         })),
       );
+    },
+  );
+
+  // ------------------------------------------------------------------
+  // Cosecha (solo versión sencilla)
+  // ------------------------------------------------------------------
+  server.registerTool(
+    "cosecha",
+    {
+      title: "Cosecha y facturación",
+      description:
+        "Producción y facturación (sin IVA) por campaña: kilos, importe, precio medio €/kg, kg/ha, kg/árbol, compradores, fechas y cobros; por variedad y por parcela, con la comparación con la campaña anterior y una tabla de todas las campañas. Úsala para «¿cuánto facturé el año pasado?», «¿a cuánto vendí las navelinas?», «¿qué parcela rinde más?», «¿qué me falta por cobrar?».",
+      inputSchema: {
+        campana: z
+          .string()
+          .regex(/^\d{4}\/\d{2}$/, "Formato 2025/26")
+          .optional()
+          .describe("Campaña, como 2025/26. Por defecto, la última con datos"),
+      },
+      annotations: LECTURA,
+    },
+    async ({ campana }) => {
+      const { filas, zonas, fincas, error } = await cargarCosecha(supabase);
+      if (error) return fallo(`No se pudo leer la cosecha: ${error}`);
+      const hoy = hoyISO();
+      const campanas = listaCampanas(filas, hoy);
+      const conDatos = campanas.filter((c) => filas.some((f) => f.campana === c));
+      if (!conDatos.length) return ok("No hay nada apuntado en la cosecha todavía.");
+      const elegida = campana ?? conDatos[0];
+      if (!conDatos.includes(elegida))
+        return ok(`De la campaña ${elegida} no hay nada apuntado. Campañas con datos: ${conDatos.join(", ")}.`);
+      const r2 = (n: number | null) => (n == null ? null : Math.round(n * 100) / 100);
+      const r3 = (n: number | null) => (n == null ? null : Math.round(n * 1000) / 1000);
+      const cambio = (a: number | null, b: number | null) => {
+        const v = variacion(a, b);
+        return v ? { diferencia: r2(v.abs), porcentaje: v.pct == null ? null : Math.round(v.pct * 10) / 10 } : null;
+      };
+      const t = totalesCampana(filas, elegida);
+      const comp = comparativa(filas, campanas);
+      return ok({
+        campana: elegida,
+        campana_en_curso: campanaDeFecha(hoy),
+        campanas_con_datos: conDatos,
+        nota: "Importes sin IVA. Lo que salga null no está apuntado: no lo inventes.",
+        total: {
+          kg: t.kg,
+          importe_eur: r2(t.importe),
+          precio_medio_eur_kg: r3(t.precio),
+          superficie_ha: t.superficie,
+          kg_ha: r2(t.kgHa),
+          cobrado_eur: r2(t.cobrado),
+          pendiente_de_cobro_eur: r2(t.pendiente),
+          ventas_sin_dato_de_cobro: t.sinDatoCobro,
+          compradores: t.compradores,
+          recoleccion: t.desde ? { desde: t.desde, hasta: t.hasta } : null,
+        },
+        por_variedad: porVariedad(filas, elegida).map((v) => ({
+          variedad: v.variedad,
+          kg: v.kg,
+          importe_eur: r2(v.importe),
+          precio_eur_kg: r3(v.precio),
+          kg_ha: r2(v.kgHa),
+          kg_arbol: r2(v.kgArbol),
+          compradores: v.compradores,
+          frente_a_campana_anterior: v.anterior
+            ? {
+                kg: cambio(v.kg, v.anterior.kg),
+                importe: cambio(v.importe, v.anterior.importe),
+                precio: cambio(v.precio, v.anterior.precio),
+              }
+            : null,
+        })),
+        por_parcela: porParcela(filas, elegida, zonas, fincas).map((p) => ({
+          finca: p.finca,
+          parcela: p.parcela,
+          variedad: p.variedad,
+          kg: p.kg,
+          superficie_ha: p.superficie,
+          kg_ha: r2(p.kgHa),
+          arboles: p.arboles,
+          kg_arbol: r2(p.kgArbol),
+          importe_eur: r2(p.importe),
+          kg_campana_anterior: p.anteriorKg,
+        })),
+        todas_las_campanas: {
+          campanas: comp.campanas,
+          variedades: comp.lineas.map((l) => ({
+            variedad: l.variedad,
+            por_campana: l.celdas.map((c) => (c ? { kg: c.kg, importe_eur: r2(c.importe) } : null)),
+          })),
+          total: comp.total.map((c) => (c ? { kg: c.kg, importe_eur: r2(c.importe) } : null)),
+        },
+      });
+    },
+  );
+
+  server.registerTool(
+    "apuntar_cosecha",
+    {
+      title: "Apuntar cosecha (una venta o factura)",
+      description:
+        "Apunta lo vendido de UNA variedad en una campaña (una factura o una liquidación): kilos e importe SIN IVA, y si se sabe, comprador, fechas de recolección, lo cobrado y la parcela. Con desglose=true es el reparto por parcela de una venta ya apuntada: no se suma en el total, sirve para kg/ha y kg/árbol. Antes de llamarla, repite lo que vas a guardar y espera el sí.",
+      inputSchema: {
+        campana: z.string().regex(/^\d{4}\/\d{2}$/, "Formato 2025/26").describe("Campaña, como 2025/26"),
+        variedad: z.string().min(2).max(60),
+        kg: z.number().min(0),
+        importe_eur: z.number().min(0).optional().describe("Importe SIN IVA"),
+        comprador: z.string().max(120).optional(),
+        fecha_desde: fechaSchema.optional().describe("Inicio de la recolección"),
+        fecha_hasta: fechaSchema.optional().describe("Fin de la recolección"),
+        cobrado_eur: z.number().min(0).optional().describe("Lo cobrado hasta hoy, si lo dice"),
+        lugar: z.string().max(80).optional().describe("Finca o parcela, si la dice"),
+        superficie_ha: z.number().min(0).max(1000).optional().describe("Hectáreas de esa parcela (en el reparto)"),
+        desglose: z.boolean().default(false).describe("true si es el reparto por parcela de una venta ya apuntada"),
+        notas: z.string().max(500).optional(),
+      },
+      annotations: ESCRITURA,
+    },
+    async (a) => {
+      const p = sinPermiso(ctx);
+      if (p) return p;
+      if (a.fecha_desde && a.fecha_hasta && a.fecha_hasta < a.fecha_desde)
+        return fallo("La fecha final va antes que la inicial.");
+      let fincaId: string | null = null;
+      let zonaId: string | null = null;
+      let parcela: string | null = null;
+      if (a.lugar) {
+        const { filas, error } = await resolverLugar(supabase, a.lugar);
+        if (error) return fallo(`No se pudo buscar el sitio: ${error}`);
+        const zonas = filas.filter((f) => f.tipo === "zona");
+        const fincasL = filas.filter((f) => f.tipo === "finca");
+        if (zonas.length === 1) {
+          zonaId = zonas[0].id;
+          fincaId = zonas[0].finca_id;
+        } else if (zonas.length === 0 && fincasL.length === 1) {
+          fincaId = fincasL[0].id;
+        } else if (zonas.length > 1) {
+          // Varias zonas con ese nombre (p. ej. «alta» y «baja»): se guarda el nombre tal cual, en su finca si es una sola.
+          const fincasZ = new Set(zonas.map((z) => z.finca_id));
+          fincaId = fincasZ.size === 1 ? zonas[0].finca_id : null;
+          parcela = a.lugar;
+        } else {
+          parcela = a.lugar;
+        }
+      }
+      if (a.desglose && !zonaId && !fincaId && !parcela) return fallo("Para el reparto por parcela, di de qué parcela es.");
+      const { data, error } = await supabase
+        .from("cosecha")
+        .insert({
+          campana: a.campana,
+          nivel: a.desglose ? "parcela" : "variedad",
+          variedad: a.variedad,
+          finca_id: fincaId,
+          zona_id: zonaId,
+          parcela,
+          superficie_ha: a.superficie_ha ?? null,
+          kg: a.kg,
+          importe_eur: a.importe_eur ?? null,
+          precio_eur_kg: a.importe_eur != null && a.kg > 0 ? Math.round((a.importe_eur / a.kg) * 1e6) / 1e6 : null,
+          comprador: a.comprador ?? null,
+          fecha_desde: a.fecha_desde ?? null,
+          fecha_hasta: a.fecha_hasta ?? null,
+          cobrado_eur: a.cobrado_eur ?? null,
+          notas: a.notas ?? null,
+          origen: ORIGEN,
+        })
+        .select("id")
+        .single();
+      if (error) return fallo(`No se pudo guardar: ${error.message}`);
+      return ok({
+        guardado: true,
+        id: data.id,
+        mensaje: a.desglose ? "Reparto por parcela apuntado." : "Venta apuntada en la cosecha.",
+        donde: zonaId ? "en su parcela" : parcela ? `parcela «${parcela}»` : fincaId ? "en su finca" : "sin parcela",
+      });
     },
   );
 }

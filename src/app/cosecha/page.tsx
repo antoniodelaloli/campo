@@ -21,6 +21,8 @@ import {
   LIQUIDACION_2526,
 } from "@/lib/cosecha-documentos";
 import { formatoNumero, hoyISO } from "@/lib/texto";
+import { SENCILLA } from "@/lib/edicion";
+import { CosechaSencilla } from "./CosechaSencilla";
 
 export const instant = false;
 
@@ -28,10 +30,16 @@ export default function CosechaPage({ searchParams }: PageProps<"/cosecha">) {
   return (
     <Marco>
       <Suspense fallback={<Cargando />}>
-        <Cosecha searchParams={searchParams} />
+        {SENCILLA ? <CosechaDeLaFinca searchParams={searchParams} /> : <Cosecha searchParams={searchParams} />}
       </Suspense>
     </Marco>
   );
+}
+
+/** Versión sencilla: la cosecha sale de la tabla «cosecha» (migración 0029). */
+async function CosechaDeLaFinca({ searchParams }: { searchParams: PageProps<"/cosecha">["searchParams"] }) {
+  const sp = await searchParams;
+  return <CosechaSencilla campanaPedida={typeof sp.campana === "string" ? sp.campana : undefined} />;
 }
 
 const CAMPANAS = [
