@@ -1,6 +1,6 @@
 # Campo · versión sencilla (para otra finca)
 
-El mismo código que Campo, con lo básico: **tareas, fechas clave (agenda), diario de campo, libreta de ideas, avisos, el tiempo para fumigar, su cosecha y el conector para ChatGPT o Claude**. No tiene mapa dibujado, agua, tratamientos ni cuentas: esas secciones llevan al inicio. La cosecha es propia de la sencilla (no la de Campo, que va con documentos y albaranes).
+El mismo código que Campo, con lo básico: **tareas, fechas clave (agenda), diario de campo, libreta de ideas, avisos, el tiempo para fumigar, su cosecha, un álbum de fotos por semanas y el conector para ChatGPT o Claude**. No tiene mapa dibujado, agua, tratamientos ni cuentas: esas secciones llevan al inicio. La cosecha es propia de la sencilla (no la de Campo, que va con documentos y albaranes).
 
 Cada finca va con **su propio Supabase** (del dueño de la finca) y **su propio proyecto de Vercel**, conectado a este mismo repositorio. Así sus datos no se mezclan nunca con los de la familia y los arreglos valen para las dos.
 
@@ -25,6 +25,7 @@ Cada finca va con **su propio Supabase** (del dueño de la finca) y **su propio 
 8. **Plano de las fincas:** con las referencias SIGPAC de sus parcelas se descargan los contornos (servicio público `sigpac-hubcloud.es/servicioconsultassigpac/query/recinfo/{prov}/{mun}/0/0/{pol}/{par}/{rec}.geojson`, desde una pestaña del visor de SIGPAC) y se guardan en `recintos_sigpac` (migración 0028). El inicio los dibuja en el estilo pixel de Campo; cada zona se coloca en su recinto por `zonas.recinto_sigpac`.
 
 9. **Cosecha** (migración 0029, tabla `cosecha`): lo vendido por campaña y variedad (kilos, importe **sin IVA**, comprador, fechas, cobrado) y, aparte, el reparto por parcela (nivel `parcela`, no suma en los totales; sirve para kg/ha y kg/árbol). La pantalla `/cosecha` compara con la campaña anterior y el conector tiene `cosecha` (consulta) y `apuntar_cosecha`. Las campañas antiguas se cargan con un `datos_000X_cosecha.sql` propio (origen `import`), también fuera del repositorio.
+10. **Álbum** (migración 0030, tablas `album_posts` y `album_fotos`, cajón privado `album` de Storage): publicaciones con fecha, texto y hasta 10 fotos, en carpetas por año y semana (1–52 desde el 1 de enero; los últimos días del año van en la 52). Las fotos se reducen en el móvil antes de subir (≈1600 px y una miniatura de ≈480 px), para no llenar el plan gratuito. `/album` abre el año actual; `/album?semana=N` enseña esa semana en todos los años.
 
 > El plan gratuito de Supabase pausa el proyecto tras una semana sin uso. El aviso diario (cron de Vercel) lo consulta cada mañana y lo mantiene despierto.
 
