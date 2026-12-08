@@ -13,7 +13,7 @@ const SECCIONES_COMPLETA = [
   { href: "/cosecha", label: "Cosecha", icono: "M4 12c0-4 4-7 8-7s8 3 8 7-4 7-8 7-8-3-8-7z M2 12h2 M20 12h2" },
 ];
 
-// Versión sencilla: lo básico (sin mapa, agua ni tratamientos) y su cosecha
+// Versión sencilla: lo básico (sin mapa, agua ni tratamientos), su cosecha y el álbum
 const SECCIONES_SENCILLA = [
   { href: "/", label: "Hoy", icono: "M3 11l9-7 9 7 M5 10v10h14V10 M10 20v-5h4v5" },
   { href: "/tareas", label: "Tareas", icono: SECCIONES_COMPLETA[1].icono },
@@ -21,6 +21,7 @@ const SECCIONES_SENCILLA = [
   { href: "/diario", label: "Diario", icono: "M5 3h11l3 3v15H5z M8 8h8 M8 12h8 M8 16h5" },
   { href: "/ideas", label: "Ideas", icono: "M9 18h6 M10 21h4 M12 3a6 6 0 0 0-4 10.5c.7.7 1 1.5 1 2.5h6c0-1 .3-1.8 1-2.5A6 6 0 0 0 12 3z" },
   { href: "/cosecha", label: "Cosecha", icono: SECCIONES_COMPLETA[5].icono },
+  { href: "/album", label: "Fotos", icono: "M3 7h4l2-3h6l2 3h4v13H3z M12 17a4 4 0 1 0 0-8 4 4 0 0 0 0 8z" },
 ];
 
 const SECCIONES = SENCILLA ? SECCIONES_SENCILLA : SECCIONES_COMPLETA;
@@ -65,7 +66,7 @@ export function DockVista({ ruta }: { ruta: string | null }) {
                 >
                   <path d={s.icono} />
                 </svg>
-                <span className="font-pixel text-[13px] font-bold">{s.label}</span>
+                <span className={`font-pixel font-bold ${SECCIONES.length > 6 ? "text-[11px] sm:text-[13px]" : "text-[13px]"}`}>{s.label}</span>
               </Link>
             </li>
           );

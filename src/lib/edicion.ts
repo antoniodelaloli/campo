@@ -2,8 +2,8 @@
 //   · «completa»: las fincas de la familia (Valladolises, Corvera, Lobosillo), con
 //     mapa dibujado, agua, tratamientos, cosecha y cuentas.
 //   · «sencilla»: para otra finca, con lo básico: tareas, fechas clave, diario,
-//     ideas, avisos, el tiempo para fumigar y su cosecha (ventas por campaña,
-//     variedad y parcela). Va con su propio Supabase.
+//     ideas, avisos, el tiempo para fumigar, su cosecha (ventas por campaña,
+//     variedad y parcela) y un álbum de fotos por semanas. Va con su propio Supabase.
 //
 // Se elige en Vercel con variables de entorno (se leen al compilar):
 //   NEXT_PUBLIC_EDICION=sencilla        → versión sencilla (si no está, completa)
@@ -24,9 +24,12 @@ export const RUTAS_SOLO_COMPLETA = ["/agua", "/tratamientos", "/cosecha", "/cuen
 /** Páginas sueltas de esas secciones que la sencilla sí tiene, a su manera (sin sus subpáginas). */
 export const RUTAS_EXACTAS_SENCILLA = ["/cosecha"];
 
+/** Secciones que solo existen en la versión sencilla (sus tablas no están en el Supabase de Campo). */
+export const RUTAS_SOLO_SENCILLA = ["/album"];
+
 /** ¿Se puede abrir esta ruta en esta versión? */
 export function rutaDisponible(ruta: string) {
-  if (!SENCILLA) return true;
+  if (!SENCILLA) return !RUTAS_SOLO_SENCILLA.some((r) => ruta === r || ruta.startsWith(`${r}/`));
   if (RUTAS_EXACTAS_SENCILLA.includes(ruta.replace(/\/$/, ""))) return true;
   return !RUTAS_SOLO_COMPLETA.some((r) => ruta === r || ruta.startsWith(`${r}/`));
 }
