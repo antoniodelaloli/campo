@@ -2041,3 +2041,22 @@ drop policy if exists album_archivos_insert on storage.objects;
 create policy album_archivos_insert on storage.objects
   for insert to authenticated
   with check (bucket_id = 'album' and (select private.is_writer()));
+
+-- ---------------------------------------------------------------------
+-- Migración 0031
+-- ---------------------------------------------------------------------
+drop index if exists public.album_posts_anio_semana_idx;
+
+alter table public.album_posts drop column if exists semana;
+
+alter table public.album_posts drop column if exists anio;
+
+alter table public.album_posts
+  add column anio integer generated always as (extract(isoyear from fecha)::integer) stored,
+  add column semana integer generated always as (extract(week from fecha)::integer) stored;
+
+create index if not exists album_posts_anio_semana_idx on public.album_posts (anio, semana) where not anulado;
+
+comment on column public.album_posts.anio is 'Año de la semana (ISO 8601): puede no coincidir con el de la fecha en los primeros o últimos días.';
+
+comment on column public.album_posts.semana is 'Semana del calendario, de lunes a domingo (ISO 8601): 1 a 52 o 53.';
