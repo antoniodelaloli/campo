@@ -5,12 +5,13 @@ import { CabeceraSeccion, Cargando, Chip, ChipFinca, Panel } from "@/components/
 import { obtenerContexto } from "@/lib/sesion";
 import { fechaLarga, hoyISO } from "@/lib/texto";
 import { cargarFincas } from "@/lib/datos";
-import { cargarAlbum, indiceAlbum, semanaDe, textoSemana, type PostAlbum } from "@/lib/album";
+import { cargarAlbum, indiceAlbum, semanaISO, semanasDelAnio as numeroDeSemanas, textoSemana, type PostAlbum } from "@/lib/album";
 import { SubirFotos } from "./SubirFotos";
 import { anularPost, cambiarTextoPost } from "./actions";
 
 // Álbum de la finca (versión sencilla): fotos con su texto, como un post de
-// Instagram, en carpetas por año y semana (1–52). Se abre en el año actual.
+// Instagram, en carpetas por año y semana del calendario (de lunes a domingo,
+// 52 o 53 por año). Se abre en el año actual.
 // Con ?semana=N se ve esa semana en todos los años, para comparar.
 
 export const instant = false;
@@ -24,8 +25,6 @@ export default function AlbumPage({ searchParams }: PageProps<"/album">) {
     </Marco>
   );
 }
-
-const SEMANAS = Array.from({ length: 52 }, (_, i) => i + 1);
 
 function Publicacion({ p, puedeEditar, conAnio }: { p: PostAlbum; puedeEditar: boolean; conAnio?: boolean }) {
   const una = p.fotos.length === 1;
@@ -95,10 +94,9 @@ async function Album({ searchParams }: { searchParams: PageProps<"/album">["sear
   const { supabase, puedeEditar } = await obtenerContexto();
   const sp = await searchParams;
   const hoy = hoyISO();
-  const anioActual = Number(hoy.slice(0, 4));
-  const semanaActual = semanaDe(hoy);
+  const { anio: anioActual, semana: semanaActual } = semanaISO(hoy);
   const semanaPedida = Number(sp.semana);
-  const comparar = Number.isInteger(semanaPedida) && semanaPedida >= 1 && semanaPedida <= 52 ? semanaPedida : null;
+  const comparar = Number.isInteger(semanaPedida) && semanaPedida >= 1 && semanaPedida <= 53 ? semanaPedida : null;
   const anioPedido = Number(sp.anio);
 
   const { porAnio, error: errorIndice } = await indiceAlbum(supabase);
@@ -160,7 +158,7 @@ async function Album({ searchParams }: { searchParams: PageProps<"/album">["sear
       {!comparar && (
         <Panel titulo={`Semanas de ${anio}`} extra={totalAnio ? `${totalAnio} publicaciones` : "todavía sin fotos"}>
           <div className="grid gap-1" style={{ gridTemplateColumns: "repeat(13, minmax(0, 1fr))" }}>
-            {SEMANAS.map((s) => {
+            {Array.from({ length: numeroDeSemanas(anio) }, (_, i) => i + 1).map((s) => {
               const n = semanasDelAnio.get(s) ?? 0;
               const ahora = anio === anioActual && s === semanaActual;
               const futura = anio > anioActual || (anio === anioActual && s > semanaActual);
@@ -179,7 +177,7 @@ async function Album({ searchParams }: { searchParams: PageProps<"/album">["sear
             })}
           </div>
           <p className="text-xs text-tinta-suave">
-            En verde, las semanas con fotos. {anio === anioActual && `Ahora estamos en la semana ${semanaActual} (${textoSemana(anio, semanaActual)}).`}
+            Semanas de lunes a domingo; en verde, las que tienen fotos. {anio === anioActual && `Ahora estamos en la semana ${semanaActual} (${textoSemana(anio, semanaActual)}).`}
           </p>
         </Panel>
       )}

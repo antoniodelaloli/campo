@@ -1,32 +1,58 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
-// Álbum de fotos de la finca (migración 0030): publicaciones con fecha, texto y
-// fotos, ordenadas por año y semana (1–52 contando desde el 1 de enero).
+// Álbum de fotos de la finca (migraciones 0030 y 0031): publicaciones con fecha,
+// texto y fotos, ordenadas por año y semana del calendario (de lunes a domingo,
+// ISO 8601: 52 o 53 semanas por año).
 
 export const CAJON_ALBUM = "album";
 export const MAX_FOTOS_POST = 10;
 
-/** Semana del año de una fecha AAAA-MM-DD: 1 = 1–7 de enero; los últimos días van en la 52. */
-export function semanaDe(fechaISO: string) {
-  const [y, m, d] = fechaISO.slice(0, 10).split("-").map(Number);
-  const dia = Math.round((Date.UTC(y, m - 1, d) - Date.UTC(y, 0, 1)) / 86_400_000);
-  return Math.min(52, Math.floor(dia / 7) + 1);
+const DIA = 86_400_000;
+
+/** Lunes (en UTC) de la semana 1 de un año: la semana que tiene el 4 de enero. */
+function lunesSemana1(anio: number) {
+  const cuatro = Date.UTC(anio, 0, 4);
+  const diaSemana = (new Date(cuatro).getUTCDay() + 6) % 7; // 0 = lunes
+  return cuatro - diaSemana * DIA;
 }
 
-/** Primer y último día (AAAA-MM-DD) de una semana del año. */
+/** Año y semana del calendario (de lunes a domingo) de una fecha AAAA-MM-DD. */
+export function semanaISO(fechaISO: string) {
+  const [y, m, d] = fechaISO.slice(0, 10).split("-").map(Number);
+  const t = Date.UTC(y, m - 1, d);
+  let anio = y;
+  if (t >= lunesSemana1(y + 1)) anio = y + 1;
+  else if (t < lunesSemana1(y)) anio = y - 1;
+  return { anio, semana: Math.floor((t - lunesSemana1(anio)) / (7 * DIA)) + 1 };
+}
+
+/** Semana del calendario de una fecha (de lunes a domingo). */
+export function semanaDe(fechaISO: string) {
+  return semanaISO(fechaISO).semana;
+}
+
+/** Cuántas semanas tiene un año: 52 o 53. */
+export function semanasDelAnio(anio: number) {
+  return Math.round((lunesSemana1(anio + 1) - lunesSemana1(anio)) / (7 * DIA));
+}
+
+/** Lunes y domingo (AAAA-MM-DD) de una semana del año. */
 export function diasDeSemana(anio: number, semana: number) {
-  const desde = new Date(Date.UTC(anio, 0, 1 + (semana - 1) * 7));
-  const hasta = semana === 52 ? new Date(Date.UTC(anio, 11, 31)) : new Date(Date.UTC(anio, 0, 7 + (semana - 1) * 7));
-  return { desde: desde.toISOString().slice(0, 10), hasta: hasta.toISOString().slice(0, 10) };
+  const lunes = lunesSemana1(anio) + (semana - 1) * 7 * DIA;
+  return {
+    desde: new Date(lunes).toISOString().slice(0, 10),
+    hasta: new Date(lunes + 6 * DIA).toISOString().slice(0, 10),
+  };
 }
 
 const MESES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
 
-/** «3–9 dic» o «29 ene – 4 feb». */
+/** «7–13 dic», «29 ene – 4 feb» o «28 dic – 3 ene 2027» (si cambia de año). */
 export function textoSemana(anio: number, semana: number) {
   const { desde, hasta } = diasDeSemana(anio, semana);
-  const [, m1, d1] = desde.split("-").map(Number);
-  const [, m2, d2] = hasta.split("-").map(Number);
+  const [y1, m1, d1] = desde.split("-").map(Number);
+  const [y2, m2, d2] = hasta.split("-").map(Number);
+  if (y1 !== y2) return `${d1} ${MESES[m1 - 1]} ${y1} – ${d2} ${MESES[m2 - 1]} ${y2}`;
   return m1 === m2 ? `${d1}–${d2} ${MESES[m2 - 1]}` : `${d1} ${MESES[m1 - 1]} – ${d2} ${MESES[m2 - 1]}`;
 }
 
