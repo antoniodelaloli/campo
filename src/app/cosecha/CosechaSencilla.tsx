@@ -13,13 +13,16 @@ import {
   porVariedad,
   totalesCampana,
   variacion,
+  albaranesDeCampana,
   type Variacion,
 } from "@/lib/cosecha-tabla";
 import { ApuntarCosecha } from "./ApuntarCosecha";
-import { anularCosecha, apuntarCobro } from "./actions";
+import { ApuntarAlbaran } from "./ApuntarAlbaran";
+import { anularAlbaranWeb, anularCosecha, apuntarCobro } from "./actions";
 
 // Cosecha de la versión sencilla: producción y facturación (sin IVA) por campaña,
-// variedad y parcela, con comparativas entre campañas. Sale de la tabla «cosecha».
+// variedad y parcela, con comparativas entre campañas. Los kilos salen de los
+// albaranes (tabla «cosecha_albaranes») y la facturación de la tabla «cosecha».
 
 const kg = (n: number | null) => (n == null ? "—" : `${formatoNumero(n)} kg`);
 const eur = (n: number | null, d = 2) => (n == null ? "—" : `${formatoNumero(n, d)} €`);
@@ -79,19 +82,22 @@ function Ficha({ k, v, s, cambio }: { k: string; v: string; s?: string; cambio?:
 export async function CosechaSencilla({ campanaPedida }: { campanaPedida: string | undefined }) {
   const { supabase, puedeEditar } = await obtenerContexto();
   const hoy = hoyISO();
-  const { filas, zonas, fincas, error } = await cargarCosecha(supabase);
-  const campanas = listaCampanas(filas, hoy);
+  const datos = await cargarCosecha(supabase);
+  const { filas, zonas, fincas, error } = datos;
+  const campanas = listaCampanas(filas, hoy, datos.albaranes);
   const enCurso = campanaDeFecha(hoy);
-  const conDatos = campanas.filter((c) => filas.some((f) => f.campana === c));
+  const tiene = (c: string) => filas.some((f) => f.campana === c) || datos.albaranes.some((a) => a.campana === c);
+  const conDatos = campanas.filter(tiene);
   const pedida = campanaPedida?.replace("-", "/");
   const campana = pedida && campanas.includes(pedida) ? pedida : (conDatos[0] ?? enCurso);
   const anterior = campanaAnterior(campana);
 
-  const t = totalesCampana(filas, campana);
-  const ta = filas.some((f) => f.campana === anterior) ? totalesCampana(filas, anterior) : null;
-  const variedades = porVariedad(filas, campana);
-  const parcelas = porParcela(filas, campana, zonas, fincas);
-  const comp = comparativa(filas, campanas);
+  const t = totalesCampana(datos, campana);
+  const ta = tiene(anterior) ? totalesCampana(datos, anterior) : null;
+  const variedades = porVariedad(datos, campana);
+  const parcelas = porParcela(datos, campana);
+  const comp = comparativa(datos, campanas);
+  const albaranes = albaranesDeCampana(datos, campana);
   const maxKg = Math.max(1, ...variedades.map((v) => Math.max(v.kg, v.anterior?.kg ?? 0)));
   const apuntes = filas.filter((f) => f.campana === campana);
   const nombreFinca = new Map(fincas.map((f) => [f.id, f.nombre]));
@@ -114,22 +120,27 @@ export async function CosechaSencilla({ campanaPedida }: { campanaPedida: string
       {t.apuntes === 0 ? (
         <Panel titulo={`Campaña ${campana}`}>
           <p className="text-sm">
-            Todavía no hay nada apuntado de esta campaña. Apúntalo abajo o díselo al asistente («apunta que se han
-            vendido 20.000 kg de navelinas a 0,40 €/kg»).
+            Todavía no hay nada apuntado de esta campaña. Apunta los albaranes abajo o mándale al asistente la foto
+            de cada uno («apunta este albarán: salió de Alcalá, navelinas»).
           </p>
         </Panel>
       ) : (
         <>
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <Ficha
-              k="Kilos vendidos"
+              k={t.albaranes ? "Kilos recolectados" : "Kilos vendidos"}
               v={kg(t.kg)}
               cambio={ta && <Cambio v={variacion(t.kg, ta.kg)} unidad={(n) => ` ${formatoNumero(n)} kg`} />}
-              s={ta ? `frente a ${kg(ta.kg)} en ${anterior}` : undefined}
+              s={[
+                t.albaranes ? `${t.albaranes} ${t.albaranes === 1 ? "albarán" : "albaranes"}` : null,
+                ta ? `frente a ${kg(ta.kg)} en ${anterior}` : null,
+              ]
+                .filter(Boolean)
+                .join(" · ") || undefined}
             />
             <Ficha
               k="Facturado sin IVA"
-              v={eur(t.importe, 0)}
+              v={t.importe == null && t.albaranes ? "sin facturar" : eur(t.importe, 0)}
               cambio={ta && <Cambio v={variacion(t.importe, ta.importe)} unidad={(n) => ` ${formatoNumero(n, 0)} €`} />}
               s={ta ? `frente a ${eur(ta.importe, 0)} en ${anterior}` : undefined}
             />
@@ -143,7 +154,13 @@ export async function CosechaSencilla({ campanaPedida }: { campanaPedida: string
               k="Rendimiento"
               v={kgHa(t.kgHa)}
               cambio={ta && <Cambio v={variacion(t.kgHa, ta.kgHa)} unidad={(n) => ` ${formatoNumero(n)} kg/ha`} />}
-              s={t.superficie != null ? `sobre ${formatoNumero(t.superficie, 2)} ha en producción` : "faltan las hectáreas de alguna variedad"}
+              s={
+                t.superficie != null
+                  ? `sobre ${formatoNumero(t.superficie, 2)} ha en producción${t.albaranes && campana === enCurso ? " · hasta hoy" : ""}`
+                  : variedades.some((l) => l.variedad === "Sin variedad")
+                    ? "falta la variedad de algún albarán"
+                    : "faltan las hectáreas de alguna variedad"
+              }
             />
           </div>
 
@@ -332,16 +349,103 @@ export async function CosechaSencilla({ campanaPedida }: { campanaPedida: string
               </div>
             )}
             <p className="text-xs text-tinta-suave">
-              kg/árbol solo donde se sabe cuántos árboles hay. Las parcelas sin reparto apuntado no salen aquí.
+              kg/árbol solo donde se sabe cuántos árboles hay. Con albaranes, los kilos salen de su reparto por parcela; los
+              albaranes sin repartir no salen aquí.
             </p>
           </Panel>
         </>
       )}
 
+      {(albaranes.length > 0 || puedeEditar) && (
+        <Panel
+          titulo="Albaranes"
+          extra={albaranes.length ? `${albaranes.length} · ${kg(albaranes.reduce((s2, a) => s2 + a.kg, 0))}` : undefined}
+        >
+          {albaranes.length === 0 ? (
+            <p className="text-sm text-tinta-suave">Todavía no hay albaranes de esta campaña.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[560px] text-[13px]">
+                <thead>
+                  <tr className="border-b-2 border-tinta text-left">
+                    <th className="py-1 pr-2">Nº</th>
+                    <th className="py-1 pr-2">Fecha</th>
+                    <th className="py-1 pl-2 text-right">Kilos</th>
+                    <th className="py-1 pl-2">De dónde</th>
+                    <th className="py-1 pl-2">Comprador</th>
+                    {puedeEditar && <th className="py-1 pl-2" />}
+                  </tr>
+                </thead>
+                <tbody>
+                  {albaranes.map((a) => (
+                    <tr key={a.id} className="border-b border-dotted border-borde-papel align-top">
+                      <td className="py-1.5 pr-2 font-bold">{a.numero}</td>
+                      <td className="py-1.5 pr-2 whitespace-nowrap">{fechaCorta(a.fecha)}</td>
+                      <td className="py-1.5 pl-2 text-right">{formatoNumero(a.kg)}</td>
+                      <td className="py-1.5 pl-2">
+                        {a.reparto.length ? (
+                          <div className="flex flex-col gap-0.5">
+                            {a.reparto.map((l) => (
+                              <span key={l.id}>
+                                {(l.zona_id && nombreZona.get(l.zona_id)) || l.parcela || (l.finca_id && `toda ${nombreFinca.get(l.finca_id)}`) || "sin parcela"}
+                                {" · "}
+                                {l.variedad}
+                                {a.reparto.length > 1 && ` · ${formatoNumero(l.kg)} kg`}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="flex flex-wrap items-center gap-1.5">
+                            {a.variedad ?? "sin variedad"}
+                            <Chip tono="ambar">sin repartir</Chip>
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-1.5 pl-2">{a.comprador ?? "—"}</td>
+                      {puedeEditar && (
+                        <td className="py-1.5 pl-2 text-right">
+                          <form action={anularAlbaranWeb}>
+                            <input type="hidden" name="id" value={a.id} />
+                            <button type="submit" className="pestana px-2 py-0.5 text-[12px]" title="Anular este albarán (deja de contar)">
+                              Anular
+                            </button>
+                          </form>
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {t.kgSinRepartir > 0 && (
+            <p className="text-[13px] text-tinta-suave">
+              {kg(t.kgSinRepartir)} sin repartir por parcela: díselo al asistente («el 012 salió de Alcalá y Tira larga, mitad
+              y mitad») y salen en «Por parcela».
+            </p>
+          )}
+          {puedeEditar && (
+            <details className="mt-1" open={albaranes.length === 0}>
+              <summary className="cursor-pointer text-sm font-bold">＋ Apuntar un albarán</summary>
+              <div className="mt-3">
+                <ApuntarAlbaran
+                  hoy={hoy}
+                  variedades={comp.lineas.map((l) => l.variedad).filter((v) => v !== "Sin variedad")}
+                  compradores={[...new Set(datos.albaranes.map((a) => a.comprador).filter((c): c is string => !!c))]}
+                  fincas={fincas}
+                  zonas={zonas.map((z) => ({ id: z.id, nombre: z.nombre, finca_id: z.finca_id, finca: nombreFinca.get(z.finca_id) ?? "" }))}
+                />
+              </div>
+            </details>
+          )}
+        </Panel>
+      )}
+
       {puedeEditar && (
-        <Panel titulo="Apuntar una venta">
+        <Panel titulo="Apuntar facturación">
           <p className="text-[13px] text-tinta-suave">
-            Una factura o una liquidación: variedad, kilos e importe sin IVA. Lo demás, si se sabe.
+            Una factura o la liquidación al terminar: variedad, kilos liquidados e importe sin IVA. Si la variedad tiene
+            albaranes, los kilos recolectados siguen saliendo de ellos; esto da el importe y el precio.
           </p>
           <ApuntarCosecha
             campana={campana}
