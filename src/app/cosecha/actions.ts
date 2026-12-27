@@ -4,20 +4,26 @@ import { refresh } from "next/cache";
 import { contextoEscritura } from "@/lib/sesion";
 import { esFechaISO } from "@/lib/texto";
 import { SENCILLA } from "@/lib/edicion";
+import { anularAlbaran, guardarAlbaran } from "@/lib/albaranes-cosecha";
 
 export type EstadoFormCosecha = {
   ok: boolean;
   mensaje: string | null;
   /** cambia en cada guardado correcto para que el formulario se vacíe */
   guardadoEn?: number;
+  /** lo escrito, para no perderlo cuando algo falla */
+  valores?: Record<string, string>;
+  intento?: number;
 };
 
-/** «1.234,5» o «1234.5» → 1234.5; vacío → null; otra cosa → NaN. */
+/** «1.234,5», «11.020» o «1234.5» → número; vacío → null; otra cosa → NaN. */
 function numero(v: FormDataEntryValue | null) {
   const t = String(v ?? "").trim().replace(/\s|€|kg/gi, "");
   if (!t) return null;
-  const limpio = t.includes(",") ? t.replace(/\./g, "").replace(",", ".") : t;
-  return Number(limpio);
+  if (t.includes(",")) return Number(t.replace(/\./g, "").replace(",", "."));
+  // «11.020» es once mil veinte (punto de miles), no once con dos
+  if (/^\d{1,3}(\.\d{3})+$/.test(t)) return Number(t.replace(/\./g, ""));
+  return Number(t);
 }
 
 // Apuntar una venta de cosecha (versión sencilla). Importes sin IVA. Nada se borra.
@@ -100,5 +106,63 @@ export async function apuntarCobro(formData: FormData) {
   const cobrado = numero(formData.get("cobrado"));
   if (!/^[0-9a-f-]{36}$/i.test(id) || cobrado == null || !Number.isFinite(cobrado) || cobrado < 0) return;
   await supabase.from("cosecha").update({ cobrado_eur: cobrado }).eq("id", id);
+  refresh();
+}
+
+// Apuntar un albarán (un camión) desde la web: de una parcela y una variedad.
+// Si sale de varias parcelas, se reparte desde el asistente.
+export async function apuntarAlbaranWeb(_prev: EstadoFormCosecha, formData: FormData): Promise<EstadoFormCosecha> {
+  if (!SENCILLA) return { ok: false, mensaje: "Esto es de la versión sencilla." };
+  const { supabase, puedeEditar } = await contextoEscritura();
+  if (!puedeEditar) return { ok: false, mensaje: "Tu usuario solo puede consultar." };
+
+  const num = String(formData.get("numero") ?? "").trim();
+  const fecha = String(formData.get("fecha") ?? "");
+  const kg = numero(formData.get("kg"));
+  const variedad = String(formData.get("variedad") ?? "").trim();
+  const comprador = String(formData.get("comprador") ?? "").trim();
+  const zonaId = String(formData.get("zona") ?? "");
+  const fincaId = String(formData.get("finca") ?? "");
+  const notas = String(formData.get("notas") ?? "").trim();
+  const aunque = formData.get("aunque") === "si";
+
+  const valores = Object.fromEntries(
+    ["numero", "fecha", "kg", "variedad", "comprador", "zona", "finca", "notas"].map((k) => [k, String(formData.get(k) ?? "")]),
+  );
+  const falla = (mensaje: string): EstadoFormCosecha => ({ ok: false, mensaje, valores, intento: Date.now() });
+
+  if (!num) return falla("Pon el número del albarán.");
+  if (!esFechaISO(fecha)) return falla("Pon la fecha del albarán.");
+  if (kg == null || !Number.isFinite(kg) || kg <= 0) return falla("Pon los kilos netos (un número).");
+  if (variedad.length < 2) return falla("Pon la variedad.");
+
+  const r = await guardarAlbaran(supabase, {
+    numero: num,
+    fecha,
+    kg,
+    variedad,
+    comprador: comprador || null,
+    notas: notas || null,
+    reparto: zonaId || fincaId ? [{ sitio: { zona_id: zonaId || null, finca_id: fincaId || null, parcela: null }, variedad, kg }] : null,
+    origen: "app",
+    aunqueSeRepita: aunque,
+  });
+  if (!r.ok) return falla(r.error);
+  refresh();
+  return {
+    ok: true,
+    mensaje: r.repartido ? "Albarán apuntado." : "Albarán apuntado. Falta decir de qué parcela salió.",
+    guardadoEn: Date.now(),
+  };
+}
+
+// Anular un albarán mal apuntado (deja de contar; no se borra).
+export async function anularAlbaranWeb(formData: FormData) {
+  if (!SENCILLA) return;
+  const { supabase, puedeEditar } = await contextoEscritura();
+  if (!puedeEditar) return;
+  const id = String(formData.get("id") ?? "");
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return;
+  await anularAlbaran(supabase, id, "desde la web");
   refresh();
 }

@@ -29,7 +29,9 @@ import {
   porVariedad,
   totalesCampana,
   variacion,
+  albaranesDeCampana,
 } from "@/lib/cosecha-tabla";
+import { anularAlbaran, buscarAlbaranes, guardarAlbaran, repartirAlbaran } from "@/lib/albaranes-cosecha";
 
 // Herramientas del conector de Campo para ChatGPT y Claude.
 // Todas trabajan con el cliente de Supabase del usuario que inició sesión:
@@ -72,7 +74,9 @@ Cómo usar estas herramientas:
 - IDEAS: está atento a lo que cuenta aunque divague. Si suelta una idea, reflexión, duda, plan o algo aprendido sobre la finca que merezca la pena recordar (sin fecha ni trabajo concreto), guárdala tú con «apuntar_idea» SIN preguntar y con detectada=true; al final de tu respuesta dile en una línea «📝 Apuntado en la libreta de ideas: …». No guardes saludos, quejas sueltas ni cosas que ya estén apuntadas (si dudas, mira «buscar_ideas»). Si es una tarea o una fecha, eso sí pregúntalo antes. Solo lo de la finca: nada personal ni familiar.
 - PREGUNTAS PARA COMPLETAR LA FINCA (códigos como FIN-01, RIE-02): antes de empezar mira «preguntas_contestadas» para no repetir. Hazlas de una en una y, en cuanto conteste cada una, guárdala con «guardar_respuesta» SIN pedir permiso y di solo «✅ Guardada». Si dice «no lo sé», guárdala igual con seguridad «no_sabe».
 - Si pregunta qué día se puede fumigar o tratar, si hace viento o si va a granizar, usa «tiempo_para_fumigar». Con viento no se fumiga: el caldo se lo lleva el aire.
-- COSECHA Y FACTURAS (kilos, precios, lo facturado, compradores, cobros, «¿cuánto saqué de navelinas el año pasado?», comparar campañas): usa «cosecha». Para apuntar una factura o liquidación usa «apuntar_cosecha»: una llamada por variedad (y, si da el reparto por parcela, una por parcela con desglose=true). Repite antes lo que vas a guardar y espera el sí. Importes SIN IVA: si te da la cifra con IVA, pregúntale.`;
+- COSECHA / PRODUCCIÓN (kilos, precios, lo facturado, compradores, cobros, kg/ha, kg/árbol, «¿cuánto llevo de navelinas?», comparar campañas): usa «cosecha». Para ver los camiones de una campaña, «albaranes».
+- ALBARANES (cada camión que sale): se apuntan con «apuntar_albaran», NO en el diario. Si te manda la foto de un albarán, léela tú: número, fecha, kilos NETOS y comprador. Pregúntale lo que no salga en la foto: de qué parcela o parcelas y de qué variedad es (si el camión salió de varias parcelas, cuántos kilos de cada una: el reparto tiene que sumar los kilos del albarán). Repite en una frase lo que vas a guardar y espera el sí. Si ya está apuntado, no lo repitas. Para cambiar el reparto de uno ya apuntado, «repartir_albaran»; si está mal, «anular_albaran» y se apunta otra vez.
+- FACTURACIÓN: cuando termine la recolección o llegue la liquidación, «apuntar_cosecha»: una llamada por variedad con el importe SIN IVA y los kilos liquidados. Los kilos recolectados salen de los albaranes: no los vuelvas a sumar. Si te da la cifra con IVA, pregúntale.`;
 
 export const INSTRUCCIONES = SENCILLA ? INSTRUCCIONES_SENCILLA : INSTRUCCIONES_COMPLETA;
 
@@ -80,7 +84,7 @@ export const INSTRUCCIONES = SENCILLA ? INSTRUCCIONES_SENCILLA : INSTRUCCIONES_C
 const SOLO_COMPLETA = new Set(["agua", "tratamientos", "apuntar_nivel_pantano", "apuntar_lectura_contador"]);
 
 /** Herramientas que solo tiene la versión sencilla (su cosecha va en la tabla «cosecha»). */
-const SOLO_SENCILLA = new Set(["cosecha", "apuntar_cosecha"]);
+const SOLO_SENCILLA = new Set(["cosecha", "apuntar_cosecha", "albaranes", "apuntar_albaran", "repartir_albaran", "anular_albaran"]);
 
 type Resultado = { content: { type: "text"; text: string }[]; isError?: boolean };
 
@@ -1042,11 +1046,11 @@ export function registrarHerramientas(servidor: McpServer, ctx: ContextoAgente) 
       annotations: LECTURA,
     },
     async ({ campana }) => {
-      const { filas, zonas, fincas, error } = await cargarCosecha(supabase);
-      if (error) return fallo(`No se pudo leer la cosecha: ${error}`);
+      const datos = await cargarCosecha(supabase);
+      if (datos.error) return fallo(`No se pudo leer la cosecha: ${datos.error}`);
       const hoy = hoyISO();
-      const campanas = listaCampanas(filas, hoy);
-      const conDatos = campanas.filter((c) => filas.some((f) => f.campana === c));
+      const campanas = listaCampanas(datos.filas, hoy, datos.albaranes);
+      const conDatos = campanas.filter((c) => datos.filas.some((f) => f.campana === c) || datos.albaranes.some((a) => a.campana === c));
       if (!conDatos.length) return ok("No hay nada apuntado en la cosecha todavía.");
       const elegida = campana ?? conDatos[0];
       if (!conDatos.includes(elegida))
@@ -1057,30 +1061,38 @@ export function registrarHerramientas(servidor: McpServer, ctx: ContextoAgente) 
         const v = variacion(a, b);
         return v ? { diferencia: r2(v.abs), porcentaje: v.pct == null ? null : Math.round(v.pct * 10) / 10 } : null;
       };
-      const t = totalesCampana(filas, elegida);
-      const comp = comparativa(filas, campanas);
+      const t = totalesCampana(datos, elegida);
+      const comp = comparativa(datos, campanas);
       return ok({
         campana: elegida,
         campana_en_curso: campanaDeFecha(hoy),
         campanas_con_datos: conDatos,
-        nota: "Importes sin IVA. Lo que salga null no está apuntado: no lo inventes.",
+        nota: "Importes sin IVA. Con albaranes, los kilos son los recolectados (de los albaranes) y el precio sale de lo facturado. Lo que salga null no está apuntado: no lo inventes.",
         total: {
-          kg: t.kg,
+          kg_recolectados: t.kg,
+          kg_de_albaranes: t.kgAlbaranes,
+          albaranes: t.albaranes,
+          kg_sin_repartir_por_parcela: t.kgSinRepartir,
+          kg_facturados: t.kgFacturados,
           importe_eur: r2(t.importe),
           precio_medio_eur_kg: r3(t.precio),
           superficie_ha: t.superficie,
           kg_ha: r2(t.kgHa),
+          kg_arbol: r2(t.kgArbol),
           cobrado_eur: r2(t.cobrado),
           pendiente_de_cobro_eur: r2(t.pendiente),
           ventas_sin_dato_de_cobro: t.sinDatoCobro,
           compradores: t.compradores,
           recoleccion: t.desde ? { desde: t.desde, hasta: t.hasta } : null,
         },
-        por_variedad: porVariedad(filas, elegida).map((v) => ({
+        por_variedad: porVariedad(datos, elegida).map((v) => ({
           variedad: v.variedad,
           kg: v.kg,
+          albaranes: v.albaranes,
+          kg_facturados: v.kgFacturados,
           importe_eur: r2(v.importe),
           precio_eur_kg: r3(v.precio),
+          superficie_ha: v.superficie,
           kg_ha: r2(v.kgHa),
           kg_arbol: r2(v.kgArbol),
           compradores: v.compradores,
@@ -1092,11 +1104,12 @@ export function registrarHerramientas(servidor: McpServer, ctx: ContextoAgente) 
               }
             : null,
         })),
-        por_parcela: porParcela(filas, elegida, zonas, fincas).map((p) => ({
+        por_parcela: porParcela(datos, elegida).map((p) => ({
           finca: p.finca,
           parcela: p.parcela,
           variedad: p.variedad,
           kg: p.kg,
+          kilos_de: p.origen,
           superficie_ha: p.superficie,
           kg_ha: r2(p.kgHa),
           arboles: p.arboles,
@@ -1117,15 +1130,173 @@ export function registrarHerramientas(servidor: McpServer, ctx: ContextoAgente) 
   );
 
   server.registerTool(
+    "albaranes",
+    {
+      title: "Albaranes de una campaña",
+      description:
+        "Lista los albaranes (camiones) de una campaña: número, fecha, kilos, comprador, variedad y su reparto por parcela, con los que faltan por repartir. Úsala para «¿qué albaranes llevo?», «¿está apuntado el 012?» o antes de repartir uno.",
+      inputSchema: {
+        campana: z.string().regex(/^\d{4}\/\d{2}$/, "Formato 2026/27").optional().describe("Campaña, como 2026/27. Por defecto, la de ahora"),
+      },
+      annotations: LECTURA,
+    },
+    async ({ campana }) => {
+      const datos = await cargarCosecha(supabase);
+      if (datos.error) return fallo(`No se pudo leer la cosecha: ${datos.error}`);
+      const elegida = campana ?? campanaDeFecha(hoyISO());
+      const lista = albaranesDeCampana(datos, elegida);
+      if (!lista.length) return ok(`No hay albaranes apuntados de la campaña ${elegida}.`);
+      const zona = new Map(datos.zonas.map((z) => [z.id, z.nombre]));
+      const finca = new Map(datos.fincas.map((f) => [f.id, f.nombre]));
+      return ok({
+        campana: elegida,
+        albaranes: lista.length,
+        kg_total: lista.reduce((s, a) => s + a.kg, 0),
+        sin_repartir: lista.filter((a) => !a.reparto.length).map((a) => a.numero),
+        lista: lista.map((a) => ({
+          numero: a.numero,
+          fecha: a.fecha,
+          kg: a.kg,
+          comprador: a.comprador,
+          variedad: a.variedad,
+          reparto: a.reparto.map((l) => ({
+            parcela: (l.zona_id && zona.get(l.zona_id)) || l.parcela || (l.finca_id ? `toda ${finca.get(l.finca_id)}` : null),
+            finca: l.finca_id ? (finca.get(l.finca_id) ?? null) : null,
+            variedad: l.variedad,
+            kg: l.kg,
+          })),
+          notas: a.notas,
+        })),
+      });
+    },
+  );
+
+  const lineaReparto = z.object({
+    lugar: z.string().max(80).optional().describe("Parcela o finca de donde salieron esos kilos (Alcalá, Tira larga, Haza Paco…)"),
+    variedad: z.string().min(2).max(60).optional().describe("Variedad de esos kilos, si no es la del albarán"),
+    kg: z.number().min(0),
+  });
+
+  server.registerTool(
+    "apuntar_albaran",
+    {
+      title: "Apuntar un albarán (un camión)",
+      description:
+        "Apunta en Producción un albarán de recolección: número, fecha, kilos NETOS, comprador y de qué variedad y parcela salieron. Si el camión salió de varias parcelas, pasa el reparto (los kilos de cada una; tienen que sumar los del albarán). Si viene de una sola, basta con «lugar». Actualiza solos los kilos de la campaña por finca, parcela y variedad, y los kg/ha y kg/árbol. No duplica: si ese número ya está apuntado con esa fecha, no lo guarda. Antes de llamarla, repite lo que vas a guardar y espera el sí.",
+      inputSchema: {
+        numero: z.string().min(1).max(40).describe("Número del albarán, tal como sale (p. ej. 012)"),
+        fecha: fechaSchema.describe("Fecha del albarán (AAAA-MM-DD)"),
+        kg: z.number().positive().describe("Kilos NETOS del albarán"),
+        variedad: z.string().min(2).max(60).optional().describe("Variedad (si todo el camión es de una)"),
+        comprador: z.string().max(120).optional(),
+        lugar: z.string().max(80).optional().describe("Parcela o finca, si todo el camión salió de una"),
+        reparto: z.array(lineaReparto).max(20).optional().describe("Si salió de varias parcelas o variedades: kilos de cada una"),
+        notas: z.string().max(500).optional(),
+        aunque_se_repita_el_numero: z
+          .boolean()
+          .default(false)
+          .describe("true solo si ya hay otro albarán con ese número esta campaña (otra fecha) y te confirma que es distinto"),
+      },
+      annotations: ESCRITURA,
+    },
+    async (a) => {
+      const p = sinPermiso(ctx);
+      if (p) return p;
+      if (a.fecha > hoyISO()) return fallo("La fecha del albarán no puede ser de mañana en adelante.");
+      if (a.lugar && a.reparto?.length) return fallo("Pasa «lugar» (una sola parcela) o «reparto» (varias), no los dos.");
+      if (a.lugar && !a.variedad) return fallo("¿De qué variedad es el camión?");
+      const r = await guardarAlbaran(supabase, {
+        numero: a.numero,
+        fecha: a.fecha,
+        kg: a.kg,
+        variedad: a.variedad,
+        comprador: a.comprador,
+        notas: a.notas,
+        reparto: a.reparto?.length ? a.reparto : a.lugar ? [{ lugar: a.lugar, variedad: a.variedad, kg: a.kg }] : null,
+        origen: ORIGEN,
+        aunqueSeRepita: a.aunque_se_repita_el_numero,
+      });
+      if (!r.ok) return r.yaApuntado ? ok({ guardado: false, motivo: r.error, ya_apuntado: r.yaApuntado }) : fallo(r.error);
+      const datos = await cargarCosecha(supabase);
+      const t = totalesCampana(datos, r.campana);
+      return ok({
+        guardado: true,
+        mensaje: r.repartido ? "Albarán apuntado y repartido." : "Albarán apuntado. Falta decir de qué parcela salió (repartir_albaran).",
+        campana: r.campana,
+        reparto: r.reparto.map((l) => ({ variedad: l.variedad, kg: l.kg, sitio: l.zona_id ? "parcela" : l.parcela ?? (l.finca_id ? "finca" : "sin parcela") })),
+        campana_hasta_hoy: { kg: t.kg, albaranes: t.albaranes, kg_sin_repartir: t.kgSinRepartir },
+      });
+    },
+  );
+
+  server.registerTool(
+    "repartir_albaran",
+    {
+      title: "Repartir un albarán por parcelas",
+      description:
+        "Dice de qué parcela(s) y variedad salieron los kilos de un albarán ya apuntado (también los que se pasaron del diario y salen «sin repartir»). Sustituye el reparto que tuviera. Las líneas tienen que sumar los kilos del albarán. Si sabes el comprador y no estaba, pásalo también. Antes de llamarla, repite el reparto y espera el sí.",
+      inputSchema: {
+        numero: z.string().min(1).max(40),
+        fecha: fechaSchema.optional().describe("Fecha del albarán, si hay varios con ese número"),
+        variedad: z.string().min(2).max(60).optional().describe("Variedad para las líneas que no la digan"),
+        comprador: z.string().max(120).optional().describe("Comprador, si el albarán no lo tenía"),
+        reparto: z.array(lineaReparto).min(1).max(20),
+      },
+      annotations: ESCRITURA,
+    },
+    async (a) => {
+      const p = sinPermiso(ctx);
+      if (p) return p;
+      const { albaranes, error } = await buscarAlbaranes(supabase, a.numero, a.fecha);
+      if (error) return fallo(`No se pudo buscar el albarán: ${error}`);
+      if (!albaranes.length) return fallo(`No hay ningún albarán ${a.numero}${a.fecha ? ` del ${a.fecha}` : ""} apuntado.`);
+      if (albaranes.length > 1)
+        return fallo(`Hay varios albaranes ${a.numero}: ${albaranes.map((x) => `${x.fecha} (${x.kg} kg)`).join(", ")}. Dime la fecha.`);
+      const r = await repartirAlbaran(supabase, albaranes[0], a.reparto, a.variedad);
+      if (!r.ok) return fallo(r.error);
+      if (a.comprador?.trim() && !albaranes[0].comprador)
+        await supabase.from("cosecha_albaranes").update({ comprador: a.comprador.trim() }).eq("id", albaranes[0].id);
+      return ok({ guardado: true, mensaje: `Albarán ${albaranes[0].numero} repartido.`, lineas: r.lineas.map((l) => ({ variedad: l.variedad, kg: l.kg })) });
+    },
+  );
+
+  server.registerTool(
+    "anular_albaran",
+    {
+      title: "Anular un albarán mal apuntado",
+      description:
+        "Anula un albarán que está mal (deja de contar en la cosecha; no se borra). Después se puede apuntar bien con apuntar_albaran. Antes de llamarla, confirma con él cuál es.",
+      inputSchema: {
+        numero: z.string().min(1).max(40),
+        fecha: fechaSchema.optional().describe("Fecha del albarán, si hay varios con ese número"),
+        motivo: z.string().max(200).optional(),
+      },
+      annotations: ESCRITURA,
+    },
+    async (a) => {
+      const p = sinPermiso(ctx);
+      if (p) return p;
+      const { albaranes, error } = await buscarAlbaranes(supabase, a.numero, a.fecha);
+      if (error) return fallo(`No se pudo buscar el albarán: ${error}`);
+      if (!albaranes.length) return fallo(`No hay ningún albarán ${a.numero}${a.fecha ? ` del ${a.fecha}` : ""} apuntado.`);
+      if (albaranes.length > 1)
+        return fallo(`Hay varios albaranes ${a.numero}: ${albaranes.map((x) => `${x.fecha} (${x.kg} kg)`).join(", ")}. Dime la fecha.`);
+      const r = await anularAlbaran(supabase, albaranes[0].id, a.motivo);
+      if (!r.ok) return fallo(`No se pudo anular: ${r.error}`);
+      return ok({ anulado: true, mensaje: `Albarán ${albaranes[0].numero} del ${albaranes[0].fecha} anulado.` });
+    },
+  );
+
+  server.registerTool(
     "apuntar_cosecha",
     {
-      title: "Apuntar cosecha (una venta o factura)",
+      title: "Apuntar facturación (una venta, factura o liquidación)",
       description:
-        "Apunta lo vendido de UNA variedad en una campaña (una factura o una liquidación): kilos e importe SIN IVA, y si se sabe, comprador, fechas de recolección, lo cobrado y la parcela. Con desglose=true es el reparto por parcela de una venta ya apuntada: no se suma en el total, sirve para kg/ha y kg/árbol. Antes de llamarla, repite lo que vas a guardar y espera el sí.",
+        "Apunta la facturación de UNA variedad en una campaña (una factura o la liquidación al terminar la recolección): importe SIN IVA y kilos liquidados, y si se sabe, comprador, fechas, lo cobrado y la parcela. Si esa variedad tiene albaranes, los kilos recolectados salen de ellos y aquí solo cuentan para el precio €/kg: no es apuntar los kilos otra vez. Los camiones van con apuntar_albaran, no aquí. Con desglose=true es el reparto por parcela de una venta (solo para campañas sin albaranes). Antes de llamarla, repite lo que vas a guardar y espera el sí.",
       inputSchema: {
         campana: z.string().regex(/^\d{4}\/\d{2}$/, "Formato 2025/26").describe("Campaña, como 2025/26"),
         variedad: z.string().min(2).max(60),
-        kg: z.number().min(0),
+        kg: z.number().min(0).describe("Kilos liquidados o facturados"),
         importe_eur: z.number().min(0).optional().describe("Importe SIN IVA"),
         comprador: z.string().max(120).optional(),
         fecha_desde: fechaSchema.optional().describe("Inicio de la recolección"),
