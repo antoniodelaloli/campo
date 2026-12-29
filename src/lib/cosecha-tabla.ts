@@ -11,6 +11,9 @@ import { normalizar } from "@/lib/texto";
 //     cuentan si esa variedad no tiene albaranes (campañas antiguas).
 //   · «cosecha», nivel «parcela»: el desglose por parcela de una venta, cuando no
 //     hay albaranes repartidos. No se suma encima.
+//   · Parcelas (migración 0033): la unidad de producción, aparte de los sectores
+//     de riego. Dan la superficie y los árboles para kg/ha y kg/árbol; las que no
+//     están en producción (plantones) no cuentan para el rendimiento.
 // Aquí solo se lee y se calcula; la pantalla y el conector usan lo mismo.
 
 export type FilaCosecha = {
@@ -20,6 +23,7 @@ export type FilaCosecha = {
   variedad: string;
   finca_id: string | null;
   zona_id: string | null;
+  parcela_id: string | null;
   parcela: string | null;
   superficie_ha: number | null;
   n_arboles: number | null;
@@ -38,9 +42,21 @@ export type FilaCosecha = {
 export type ZonaCosecha = {
   id: string;
   finca_id: string;
+  parcela_id: string | null;
   nombre: string;
   superficie_ha: number | null;
   n_arboles: number | null;
+};
+
+export type ParcelaCosecha = {
+  id: string;
+  finca_id: string;
+  nombre: string;
+  alias: string[];
+  variedad: string | null;
+  superficie_ha: number | null;
+  n_arboles: number | null;
+  en_produccion: boolean;
 };
 
 export type FincaCosecha = { id: string; nombre: string };
@@ -50,6 +66,7 @@ export type RepartoAlbaran = {
   variedad: string;
   finca_id: string | null;
   zona_id: string | null;
+  parcela_id: string | null;
   parcela: string | null;
   kg: number;
 };
@@ -70,6 +87,7 @@ export type DatosCosecha = {
   filas: FilaCosecha[];
   albaranes: AlbaranCosecha[];
   zonas: ZonaCosecha[];
+  parcelas: ParcelaCosecha[];
   fincas: FincaCosecha[];
   error: string | null;
 };
@@ -77,28 +95,33 @@ export type DatosCosecha = {
 const num = (v: unknown) => (v == null || v === "" ? null : Number(v));
 
 export async function cargarCosecha(supabase: SupabaseClient): Promise<DatosCosecha> {
-  const [c, a, z, f] = await Promise.all([
+  const [c, a, z, f, pa] = await Promise.all([
     supabase
       .from("cosecha")
       .select(
-        "id, campana, nivel, variedad, finca_id, zona_id, parcela, superficie_ha, n_arboles, kg, importe_eur, precio_eur_kg, comprador, fecha_desde, fecha_hasta, cobrado_eur, notas, origen, created_at",
+        "id, campana, nivel, variedad, finca_id, zona_id, parcela_id, parcela, superficie_ha, n_arboles, kg, importe_eur, precio_eur_kg, comprador, fecha_desde, fecha_hasta, cobrado_eur, notas, origen, created_at",
       )
       .eq("anulado", false)
       .order("campana", { ascending: false })
       .order("created_at", { ascending: true }),
     supabase
       .from("cosecha_albaranes")
-      .select("id, numero, fecha, campana, kg, variedad, comprador, notas, cosecha_albaranes_reparto(id, variedad, finca_id, zona_id, parcela, kg, anulado)")
+      .select("id, numero, fecha, campana, kg, variedad, comprador, notas, cosecha_albaranes_reparto(id, variedad, finca_id, zona_id, parcela_id, parcela, kg, anulado)")
       .eq("anulado", false)
       .order("fecha", { ascending: true })
       .order("numero", { ascending: true })
       .limit(5000),
-    supabase.from("zonas").select("id, finca_id, nombre, superficie_ha, n_arboles").eq("activa", true).order("nombre"),
+    supabase.from("zonas").select("id, finca_id, parcela_id, nombre, superficie_ha, n_arboles").eq("activa", true).order("nombre"),
     supabase.from("fincas").select("id, nombre").order("nombre"),
+    supabase
+      .from("parcelas")
+      .select("id, finca_id, nombre, alias, variedad, superficie_ha, n_arboles, en_produccion")
+      .eq("activa", true)
+      .order("nombre"),
   ]);
   // Si la tabla de albaranes aún no existe (migración 0032 sin aplicar), se sigue sin ellos.
   const errorAlbaranes = a.error && !/cosecha_albaranes/.test(a.error.message) ? a.error.message : null;
-  const error = c.error?.message ?? errorAlbaranes ?? z.error?.message ?? f.error?.message ?? null;
+  const error = c.error?.message ?? errorAlbaranes ?? z.error?.message ?? f.error?.message ?? pa.error?.message ?? null;
   const filas = (c.data ?? []).map((r) => ({
     ...(r as FilaCosecha),
     superficie_ha: num(r.superficie_ha),
@@ -116,14 +139,28 @@ export async function cargarCosecha(supabase: SupabaseClient): Promise<DatosCose
     kg: Number(r.kg),
     reparto: (cosecha_albaranes_reparto ?? [])
       .filter((l) => !l.anulado)
-      .map((l) => ({ id: l.id, variedad: l.variedad, finca_id: l.finca_id, zona_id: l.zona_id, parcela: l.parcela, kg: Number(l.kg) })),
+      .map((l) => ({
+        id: l.id,
+        variedad: l.variedad,
+        finca_id: l.finca_id,
+        zona_id: l.zona_id,
+        parcela_id: l.parcela_id,
+        parcela: l.parcela,
+        kg: Number(l.kg),
+      })),
   }));
   const zonas = (z.data ?? []).map((r) => ({
     ...(r as ZonaCosecha),
     superficie_ha: num(r.superficie_ha),
     n_arboles: num(r.n_arboles),
   }));
-  return { filas, albaranes, zonas, fincas: (f.data ?? []) as FincaCosecha[], error };
+  const parcelas = (pa.data ?? []).map((r) => ({
+    ...(r as ParcelaCosecha),
+    alias: (r.alias ?? []) as string[],
+    superficie_ha: num(r.superficie_ha),
+    n_arboles: num(r.n_arboles),
+  }));
+  return { filas, albaranes, zonas, parcelas, fincas: (f.data ?? []) as FincaCosecha[], error };
 }
 
 // ------------------------------------------------------------------
@@ -172,12 +209,26 @@ function sumaCompleta(valores: (number | null)[]) {
 
 export const SIN_VARIEDAD = "Sin variedad";
 
+/** Clave para casar variedades: sin acentos ni mayúsculas y sin la «s» del plural («Navelinas» = «Navelina»). */
+export const claveVariedad = (v: string) => normalizar(v).replace(/(\p{L})s\b/gu, "$1").replace(/\s+/g, " ").trim();
+
+/** ¿Es la misma variedad? También «Valencia Delta» y «Valencia Delta Seedless». */
+export function mismaVariedad(a: string, b: string) {
+  const ka = claveVariedad(a);
+  const kb = claveVariedad(b);
+  return ka === kb || ka.startsWith(`${kb} `) || kb.startsWith(`${ka} `);
+}
+
+/** Clave para casar nombres de parcela: sin acentos ni mayúsculas. */
+const claveSitio = (v: string) => normalizar(v).replace(/\s+/g, " ").trim();
+
 /** Un trozo de albarán: el albarán entero o una línea de su reparto. */
 type Pieza = {
   campana: string;
   variedad: string;
   finca_id: string | null;
   zona_id: string | null;
+  parcela_id: string | null;
   parcela: string | null;
   kg: number;
   fecha: string;
@@ -190,25 +241,49 @@ function piezasDe(albaranes: AlbaranCosecha[]): Pieza[] {
   return albaranes.flatMap((a): Pieza[] => {
     const base = { campana: a.campana, fecha: a.fecha, comprador: a.comprador, albaran: a.id };
     if (a.reparto.length)
-      return a.reparto.map((l) => ({ ...base, variedad: l.variedad, finca_id: l.finca_id, zona_id: l.zona_id, parcela: l.parcela, kg: l.kg, repartida: true }));
-    return [{ ...base, variedad: a.variedad?.trim() || SIN_VARIEDAD, finca_id: null, zona_id: null, parcela: null, kg: a.kg, repartida: false }];
+      return a.reparto.map((l) => ({
+        ...base,
+        variedad: l.variedad,
+        finca_id: l.finca_id,
+        zona_id: l.zona_id,
+        parcela_id: l.parcela_id,
+        parcela: l.parcela,
+        kg: l.kg,
+        repartida: true,
+      }));
+    return [
+      {
+        ...base,
+        variedad: a.variedad?.trim() || SIN_VARIEDAD,
+        finca_id: null,
+        zona_id: null,
+        parcela_id: null,
+        parcela: null,
+        kg: a.kg,
+        repartida: false,
+      },
+    ];
   });
 }
 
 /** Lo que entra en los cálculos: ventas (nivel «variedad»), desglose (nivel «parcela») y trozos de albarán. */
-type Base = { ventas: FilaCosecha[]; desglose: FilaCosecha[]; piezas: Pieza[] };
+type Base = { ventas: FilaCosecha[]; desglose: FilaCosecha[]; piezas: Pieza[]; parcelas: ParcelaCosecha[]; zonas: ZonaCosecha[] };
 
-function baseDe(datos: Pick<DatosCosecha, "filas" | "albaranes">): Base {
+type DatosCalculo = Pick<DatosCosecha, "filas" | "albaranes"> & { parcelas?: ParcelaCosecha[]; zonas?: ZonaCosecha[] };
+
+function baseDe(datos: DatosCalculo): Base {
   return {
     ventas: datos.filas.filter((f) => f.nivel === "variedad"),
     desglose: datos.filas.filter((f) => f.nivel === "parcela"),
     piezas: piezasDe(datos.albaranes),
+    parcelas: datos.parcelas ?? [],
+    zonas: datos.zonas ?? [],
   };
 }
 
 const deCampana = (b: Base, campana: string, clave?: string): Base => {
   const ok = (x: { campana: string; variedad: string }) => x.campana === campana && (clave == null || normalizar(x.variedad) === clave);
-  return { ventas: b.ventas.filter(ok), desglose: b.desglose.filter(ok), piezas: b.piezas.filter(ok) };
+  return { ventas: b.ventas.filter(ok), desglose: b.desglose.filter(ok), piezas: b.piezas.filter(ok), parcelas: b.parcelas, zonas: b.zonas };
 };
 
 export type Totales = {
@@ -249,7 +324,11 @@ function kilos(b: Base) {
   return kg;
 }
 
-function totalesDe(b: Base, superficie: number | null, arboles: number | null): Totales {
+/**
+ * @param kgFuera kilos de plantones: cuentan en los kilos, pero no en el
+ *   rendimiento (kg/ha y kg/árbol), porque sus hectáreas tampoco cuentan.
+ */
+function totalesDe(b: Base, superficie: number | null, arboles: number | null, kgFuera = 0): Totales {
   const { ventas, piezas } = b;
   const kg = kilos(b);
   const conImporte = ventas.filter((f) => f.importe_eur != null);
@@ -274,9 +353,9 @@ function totalesDe(b: Base, superficie: number | null, arboles: number | null): 
     // €/kg de lo liquidado; si la venta no dice kilos, sobre los recolectados
     precio: div(importe, kgConImporte || (importe != null ? kg : null)),
     superficie,
-    kgHa: div(kg, superficie),
+    kgHa: div(kg - kgFuera, superficie),
     arboles,
-    kgArbol: div(kg, arboles),
+    kgArbol: div(kg - kgFuera, arboles),
     cobrado,
     pendiente,
     sinDatoCobro: conImporte.length - conCobro.length,
@@ -287,8 +366,15 @@ function totalesDe(b: Base, superficie: number | null, arboles: number | null): 
   };
 }
 
-/** Hectáreas y árboles de una variedad: de sus ventas, o de la última campaña que los tenga (son los mismos árboles). */
-function superficieVariedad(b: Base, campana: string, clave: string) {
+/**
+ * Hectáreas y árboles de una variedad: de sus parcelas en producción (sin los
+ * plantones); si no hay parcelas con esa variedad, de sus ventas, o de la
+ * última campaña que los tenga (son los mismos árboles).
+ */
+function superficieVariedad(b: Base, campana: string, clave: string, nombre: string) {
+  const suyas = b.parcelas.filter((p) => p.en_produccion && p.variedad && mismaVariedad(p.variedad, nombre));
+  if (suyas.length && suyas.every((p) => p.superficie_ha != null))
+    return { superficie: sumaCompleta(suyas.map((p) => p.superficie_ha)), arboles: sumaCompleta(suyas.map((p) => p.n_arboles)) };
   const conDatos = (fs: FilaCosecha[]) => ({
     superficie: sumaCompleta(fs.map((f) => f.superficie_ha)),
     arboles: sumaCompleta(fs.map((f) => f.n_arboles)),
@@ -307,33 +393,45 @@ function superficieVariedad(b: Base, campana: string, clave: string) {
 
 export type LineaVariedad = Totales & { variedad: string; clave: string; anterior: Totales | null };
 
+/** Kilos que salen de plantones en una campaña, por variedad (no cuentan para el rendimiento). */
+function kilosDePlantones(b: Base, campana: string) {
+  const m = new Map<string, number>();
+  if (!b.parcelas.some((p) => !p.en_produccion)) return m;
+  for (const l of lineasParcela(b, campana, b.zonas, []))
+    if (l.plantones) m.set(normalizar(l.variedad), (m.get(normalizar(l.variedad)) ?? 0) + l.kg);
+  return m;
+}
+
 function lineasVariedad(b: Base, campana: string): LineaVariedad[] {
   const delAnio = deCampana(b, campana);
+  const plantones = kilosDePlantones(b, campana);
+  const plantonesAntes = kilosDePlantones(b, campanaAnterior(campana));
   const nombres = new Map<string, string>();
   for (const x of [...delAnio.ventas, ...delAnio.piezas]) if (!nombres.has(normalizar(x.variedad))) nombres.set(normalizar(x.variedad), x.variedad);
   const anterior = campanaAnterior(campana);
   return [...nombres.entries()]
     .map(([clave, variedad]) => {
-      const s = superficieVariedad(b, campana, clave);
+      const s = superficieVariedad(b, campana, clave, variedad);
       const previa = deCampana(b, anterior, clave);
-      const sa = superficieVariedad(b, anterior, clave);
+      const sa = superficieVariedad(b, anterior, clave, variedad);
       return {
-        ...totalesDe(deCampana(b, campana, clave), s.superficie, s.arboles),
+        ...totalesDe(deCampana(b, campana, clave), s.superficie, s.arboles, plantones.get(clave) ?? 0),
         variedad,
         clave,
-        anterior: previa.ventas.length || previa.piezas.length ? totalesDe(previa, sa.superficie, sa.arboles) : null,
+        anterior:
+          previa.ventas.length || previa.piezas.length ? totalesDe(previa, sa.superficie, sa.arboles, plantonesAntes.get(clave) ?? 0) : null,
       };
     })
     .sort((a, b2) => b2.kg - a.kg);
 }
 
 /** Por variedad, con la misma variedad de la campaña anterior para comparar. */
-export function porVariedad(datos: Pick<DatosCosecha, "filas" | "albaranes">, campana: string): LineaVariedad[] {
+export function porVariedad(datos: DatosCalculo, campana: string): LineaVariedad[] {
   return lineasVariedad(baseDe(datos), campana);
 }
 
 /** Totales de una campaña (ventas y albaranes; las hectáreas, si todas las variedades las tienen). */
-export function totalesCampana(datos: Pick<DatosCosecha, "filas" | "albaranes">, campana: string): Totales {
+export function totalesCampana(datos: DatosCalculo, campana: string): Totales {
   const b = baseDe(datos);
   // Con kilos sin variedad no se puede dar el rendimiento de la campaña (sus hectáreas no se saben).
   const lineas = lineasVariedad(b, campana);
@@ -341,6 +439,7 @@ export function totalesCampana(datos: Pick<DatosCosecha, "filas" | "albaranes">,
     deCampana(b, campana),
     sumaCompleta(lineas.map((l) => l.superficie)),
     sumaCompleta(lineas.map((l) => l.arboles)),
+    [...kilosDePlantones(b, campana).values()].reduce((x, y) => x + y, 0),
   );
 }
 
@@ -348,6 +447,8 @@ export type LineaParcela = {
   clave: string;
   finca: string | null;
   parcela: string;
+  /** id de la parcela agrícola, si se sabe */
+  parcelaId: string | null;
   variedad: string;
   kg: number;
   importe: number | null;
@@ -355,6 +456,8 @@ export type LineaParcela = {
   kgHa: number | null;
   arboles: number | null;
   kgArbol: number | null;
+  /** plantones: no cuentan para el rendimiento */
+  plantones: boolean;
   trozos: number;
   /** de dónde salen los kilos */
   origen: "albaranes" | "ventas";
@@ -365,6 +468,7 @@ type TrozoParcela = {
   variedad: string;
   finca_id: string | null;
   zona_id: string | null;
+  parcela_id: string | null;
   parcela: string | null;
   kg: number;
   importe_eur: number | null;
@@ -372,10 +476,28 @@ type TrozoParcela = {
   n_arboles: number | null;
 };
 
+/** Parcela agrícola de un trozo: la suya, la de su zona o la que se llama así en su finca. */
+function parcelaDe(t: TrozoParcela, zona: Map<string, ZonaCosecha>, parcelas: ParcelaCosecha[]) {
+  const porId = new Map(parcelas.map((p) => [p.id, p]));
+  if (t.parcela_id && porId.has(t.parcela_id)) return porId.get(t.parcela_id)!;
+  const z = t.zona_id ? zona.get(t.zona_id) : undefined;
+  if (z?.parcela_id && porId.has(z.parcela_id)) return porId.get(z.parcela_id)!;
+  if (t.parcela) {
+    const k = claveSitio(t.parcela);
+    const fincaId = t.finca_id ?? z?.finca_id ?? null;
+    const iguales = parcelas.filter(
+      (p) => (fincaId == null || p.finca_id === fincaId) && [p.nombre, ...p.alias].some((n) => claveSitio(n) === k),
+    );
+    if (iguales.length === 1) return iguales[0];
+  }
+  return undefined;
+}
+
 /**
- * Por parcela. Para cada variedad: el reparto de sus albaranes; si no lo tiene,
- * el desglose de sus ventas; si tampoco, las ventas que ya dicen de qué parcela
- * son. Se agrupa por zona (los trozos de una misma zona van juntos, con sus árboles).
+ * Por parcela agrícola (no por sector de riego). Para cada variedad: el reparto
+ * de sus albaranes; si no lo tiene, el desglose de sus ventas; si tampoco, las
+ * ventas que ya dicen de qué parcela son. Los trozos de una misma parcela van
+ * juntos (aunque vengan de sectores distintos), con su superficie y sus árboles.
  */
 function lineasParcela(b: Base, campana: string, zonas: ZonaCosecha[], fincas: FincaCosecha[]) {
   const zona = new Map(zonas.map((z) => [z.id, z]));
@@ -385,38 +507,45 @@ function lineasParcela(b: Base, campana: string, zonas: ZonaCosecha[], fincas: F
   const usadas: (TrozoParcela & { origen: LineaParcela["origen"] })[] = [];
   for (const v of variedades) {
     const deV = <T extends { variedad: string }>(xs: T[]) => xs.filter((x) => normalizar(x.variedad) === v);
-    const repartidas = deV(delAnio.piezas).filter((p) => p.repartida && (p.zona_id || p.parcela || p.finca_id));
+    const repartidas = deV(delAnio.piezas).filter((p) => p.repartida && (p.parcela_id || p.zona_id || p.parcela || p.finca_id));
     if (repartidas.length) {
       usadas.push(...repartidas.map((p) => ({ ...p, importe_eur: null, superficie_ha: null, n_arboles: null, origen: "albaranes" as const })));
       continue;
     }
     const desglose = deV(delAnio.desglose);
-    const conSitio = desglose.length ? desglose : deV(delAnio.ventas).filter((f) => f.zona_id || f.parcela);
+    const conSitio = desglose.length ? desglose : deV(delAnio.ventas).filter((f) => f.parcela_id || f.zona_id || f.parcela);
     usadas.push(...conSitio.map((f) => ({ ...f, origen: "ventas" as const })));
   }
-  const grupos = new Map<string, typeof usadas>();
+  const grupos = new Map<string, { trozos: typeof usadas; parcela: ParcelaCosecha | undefined }>();
   for (const f of usadas) {
-    const k = `${normalizar(f.variedad)}|${f.zona_id ?? `${f.finca_id ?? ""}:${normalizar(f.parcela ?? "")}`}`;
-    grupos.set(k, [...(grupos.get(k) ?? []), f]);
+    const p = parcelaDe(f, zona, b.parcelas);
+    const sitio = p ? `p:${p.id}` : (f.zona_id ?? `${f.finca_id ?? ""}:${normalizar(f.parcela ?? "")}`);
+    const k = `${normalizar(f.variedad)}|${sitio}`;
+    const g = grupos.get(k) ?? { trozos: [], parcela: p };
+    g.trozos.push(f);
+    grupos.set(k, g);
   }
-  return [...grupos.entries()].map(([clave, fs]) => {
+  return [...grupos.entries()].map(([clave, { trozos: fs, parcela: p }]) => {
     const z = fs[0].zona_id ? zona.get(fs[0].zona_id) : undefined;
-    const fincaId = z?.finca_id ?? fs[0].finca_id;
+    const fincaId = p?.finca_id ?? z?.finca_id ?? fs[0].finca_id;
     const kg = fs.reduce((s, f) => s + f.kg, 0);
     const importe = sumaCompleta(fs.map((f) => f.importe_eur));
-    const superficie = sumaCompleta(fs.map((f) => f.superficie_ha)) ?? z?.superficie_ha ?? null;
-    const arboles = sumaCompleta(fs.map((f) => f.n_arboles)) ?? z?.n_arboles ?? null;
+    const plantones = p ? !p.en_produccion : false;
+    const superficie = p ? p.superficie_ha : (sumaCompleta(fs.map((f) => f.superficie_ha)) ?? z?.superficie_ha ?? null);
+    const arboles = p ? p.n_arboles : (sumaCompleta(fs.map((f) => f.n_arboles)) ?? z?.n_arboles ?? null);
     return {
       clave,
       finca: fincaId ? (finca.get(fincaId) ?? null) : null,
-      parcela: z?.nombre ?? fs[0].parcela ?? (fincaId ? "Toda la finca" : "Sin parcela"),
+      parcela: p?.nombre ?? z?.nombre ?? fs[0].parcela ?? (fincaId ? "Toda la finca" : "Sin parcela"),
+      parcelaId: p?.id ?? null,
       variedad: fs[0].variedad,
       kg,
       importe,
       superficie,
-      kgHa: div(kg, superficie),
+      kgHa: plantones ? null : div(kg, superficie),
       arboles,
-      kgArbol: div(kg, arboles),
+      kgArbol: plantones ? null : div(kg, arboles),
+      plantones,
       trozos: fs.length,
       origen: fs[0].origen,
       anteriorKg: null as number | null,
@@ -435,7 +564,7 @@ export function porParcela(datos: DatosCosecha, campana: string): LineaParcela[]
 export type CeldaComparativa = { kg: number; importe: number | null } | null;
 
 /** Tabla variedad × campaña (kg e importe) para comparar todos los años. */
-export function comparativa(datos: Pick<DatosCosecha, "filas" | "albaranes">, campanas: string[]) {
+export function comparativa(datos: DatosCalculo, campanas: string[]) {
   const b = baseDe(datos);
   const conDatos = campanas.filter((c) => b.ventas.some((f) => f.campana === c) || b.piezas.some((p) => p.campana === c)).sort();
   const nombres = new Map<string, string>();
