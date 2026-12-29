@@ -31,7 +31,7 @@ import {
   variacion,
   albaranesDeCampana,
 } from "@/lib/cosecha-tabla";
-import { anularAlbaran, buscarAlbaranes, guardarAlbaran, repartirAlbaran } from "@/lib/albaranes-cosecha";
+import { anularAlbaran, buscarAlbaranes, guardarAlbaran, repartirAlbaran, resolverSitio } from "@/lib/albaranes-cosecha";
 
 // Herramientas del conector de Campo para ChatGPT y Claude.
 // Todas trabajan con el cliente de Supabase del usuario que inició sesión:
@@ -76,6 +76,7 @@ Cómo usar estas herramientas:
 - Si pregunta qué día se puede fumigar o tratar, si hace viento o si va a granizar, usa «tiempo_para_fumigar». Con viento no se fumiga: el caldo se lo lleva el aire.
 - COSECHA / PRODUCCIÓN (kilos, precios, lo facturado, compradores, cobros, kg/ha, kg/árbol, «¿cuánto llevo de navelinas?», comparar campañas): usa «cosecha». Para ver los camiones de una campaña, «albaranes».
 - ALBARANES (cada camión que sale): se apuntan con «apuntar_albaran», NO en el diario. Si te manda la foto de un albarán, léela tú: número, fecha, kilos NETOS y comprador. Pregúntale lo que no salga en la foto: de qué parcela o parcelas y de qué variedad es (si el camión salió de varias parcelas, cuántos kilos de cada una: el reparto tiene que sumar los kilos del albarán). Repite en una frase lo que vas a guardar y espera el sí. Si ya está apuntado, no lo repitas. Para cambiar el reparto de uno ya apuntado, «repartir_albaran»; si está mal, «anular_albaran» y se apunta otra vez.
+- PARCELAS: la producción va por PARCELA agrícola, no por sector de riego (una parcela regada por dos sectores, como Haza Paco alta y baja, es una sola parcela). Para ver sus hectáreas, árboles y si están en producción, «parcelas»; para corregirlas o marcar que unos plantones ya producen, «actualizar_parcela» (repite antes el cambio y espera el sí).
 - FACTURACIÓN: cuando termine la recolección o llegue la liquidación, «apuntar_cosecha»: una llamada por variedad con el importe SIN IVA y los kilos liquidados. Los kilos recolectados salen de los albaranes: no los vuelvas a sumar. Si te da la cifra con IVA, pregúntale.`;
 
 export const INSTRUCCIONES = SENCILLA ? INSTRUCCIONES_SENCILLA : INSTRUCCIONES_COMPLETA;
@@ -84,7 +85,16 @@ export const INSTRUCCIONES = SENCILLA ? INSTRUCCIONES_SENCILLA : INSTRUCCIONES_C
 const SOLO_COMPLETA = new Set(["agua", "tratamientos", "apuntar_nivel_pantano", "apuntar_lectura_contador"]);
 
 /** Herramientas que solo tiene la versión sencilla (su cosecha va en la tabla «cosecha»). */
-const SOLO_SENCILLA = new Set(["cosecha", "apuntar_cosecha", "albaranes", "apuntar_albaran", "repartir_albaran", "anular_albaran"]);
+const SOLO_SENCILLA = new Set([
+  "cosecha",
+  "apuntar_cosecha",
+  "albaranes",
+  "apuntar_albaran",
+  "repartir_albaran",
+  "anular_albaran",
+  "parcelas",
+  "actualizar_parcela",
+]);
 
 type Resultado = { content: { type: "text"; text: string }[]; isError?: boolean };
 
@@ -1110,6 +1120,7 @@ export function registrarHerramientas(servidor: McpServer, ctx: ContextoAgente) 
           variedad: p.variedad,
           kg: p.kg,
           kilos_de: p.origen,
+          plantones: p.plantones || undefined,
           superficie_ha: p.superficie,
           kg_ha: r2(p.kgHa),
           arboles: p.arboles,
@@ -1147,6 +1158,7 @@ export function registrarHerramientas(servidor: McpServer, ctx: ContextoAgente) 
       const lista = albaranesDeCampana(datos, elegida);
       if (!lista.length) return ok(`No hay albaranes apuntados de la campaña ${elegida}.`);
       const zona = new Map(datos.zonas.map((z) => [z.id, z.nombre]));
+      const parcelaN = new Map(datos.parcelas.map((p) => [p.id, p.nombre]));
       const finca = new Map(datos.fincas.map((f) => [f.id, f.nombre]));
       return ok({
         campana: elegida,
@@ -1160,7 +1172,11 @@ export function registrarHerramientas(servidor: McpServer, ctx: ContextoAgente) 
           comprador: a.comprador,
           variedad: a.variedad,
           reparto: a.reparto.map((l) => ({
-            parcela: (l.zona_id && zona.get(l.zona_id)) || l.parcela || (l.finca_id ? `toda ${finca.get(l.finca_id)}` : null),
+            parcela:
+              (l.parcela_id && parcelaN.get(l.parcela_id)) ||
+              (l.zona_id && zona.get(l.zona_id)) ||
+              l.parcela ||
+              (l.finca_id ? `toda ${finca.get(l.finca_id)}` : null),
             finca: l.finca_id ? (finca.get(l.finca_id) ?? null) : null,
             variedad: l.variedad,
             kg: l.kg,
@@ -1168,6 +1184,81 @@ export function registrarHerramientas(servidor: McpServer, ctx: ContextoAgente) 
           notas: a.notas,
         })),
       });
+    },
+  );
+
+  server.registerTool(
+    "parcelas",
+    {
+      title: "Parcelas agrícolas",
+      description:
+        "Lista las parcelas agrícolas de cada finca (la unidad de producción, aparte de los sectores de riego): variedad, hectáreas, árboles, si están en producción o son plantones, y qué sectores las riegan.",
+      inputSchema: {},
+      annotations: LECTURA,
+    },
+    async () => {
+      const [p, z, f] = await Promise.all([
+        supabase
+          .from("parcelas")
+          .select("id, finca_id, nombre, alias, variedad, superficie_ha, n_arboles, en_produccion, recinto_sigpac, notas")
+          .eq("activa", true)
+          .order("nombre"),
+        supabase.from("zonas").select("nombre, parcela_id").eq("activa", true),
+        supabase.from("fincas").select("id, nombre"),
+      ]);
+      if (p.error) return fallo(`No se pudieron leer las parcelas: ${p.error.message}`);
+      const finca = new Map((f.data ?? []).map((x) => [x.id, x.nombre]));
+      const filas = p.data ?? [];
+      if (!filas.length) return ok("No hay parcelas apuntadas todavía.");
+      return ok({
+        parcelas: filas.map((x) => ({
+          finca: finca.get(x.finca_id) ?? null,
+          parcela: x.nombre,
+          variedad: x.variedad,
+          superficie_ha: x.superficie_ha == null ? null : Number(x.superficie_ha),
+          arboles: x.n_arboles,
+          en_produccion: x.en_produccion,
+          sectores: (z.data ?? []).filter((s) => s.parcela_id === x.id).map((s) => s.nombre),
+          alias: x.alias,
+          recinto_sigpac: x.recinto_sigpac,
+          notas: x.notas,
+        })),
+      });
+    },
+  );
+
+  server.registerTool(
+    "actualizar_parcela",
+    {
+      title: "Corregir una parcela",
+      description:
+        "Corrige los datos de una parcela agrícola: hectáreas, número de árboles, variedad, o si ya está en producción (los plantones no cuentan para el rendimiento). Cambia los kg/ha y kg/árbol de todas sus campañas. Antes de llamarla, repite el cambio y espera el sí.",
+      inputSchema: {
+        parcela: z.string().min(1).max(80).describe("Nombre de la parcela (Haza Paco, Alcalá…)"),
+        superficie_ha: z.number().positive().max(1000).optional(),
+        arboles: z.number().int().min(0).max(1000000).optional(),
+        variedad: z.string().min(2).max(60).optional(),
+        en_produccion: z.boolean().optional().describe("false si son plantones que aún no producen"),
+        notas: z.string().max(500).optional(),
+      },
+      annotations: ESCRITURA,
+    },
+    async (a) => {
+      const p = sinPermiso(ctx);
+      if (p) return p;
+      const { sitio, error } = await resolverSitio(supabase, a.parcela);
+      if (error) return fallo(error);
+      if (!sitio.parcela_id) return fallo(`No encuentro la parcela «${a.parcela}». Mira «parcelas» para ver cómo se llaman.`);
+      const cambios: Record<string, unknown> = {};
+      if (a.superficie_ha != null) cambios.superficie_ha = a.superficie_ha;
+      if (a.arboles != null) cambios.n_arboles = a.arboles;
+      if (a.variedad) cambios.variedad = a.variedad.trim();
+      if (a.en_produccion != null) cambios.en_produccion = a.en_produccion;
+      if (a.notas) cambios.notas = a.notas.trim();
+      if (!Object.keys(cambios).length) return fallo("Dime qué hay que cambiar.");
+      const { data, error: e2 } = await supabase.from("parcelas").update(cambios).eq("id", sitio.parcela_id).select("nombre").single();
+      if (e2) return fallo(`No se pudo guardar: ${e2.message}`);
+      return ok({ guardado: true, mensaje: `Parcela ${data?.nombre} actualizada.`, cambios });
     },
   );
 
@@ -1223,7 +1314,11 @@ export function registrarHerramientas(servidor: McpServer, ctx: ContextoAgente) 
         guardado: true,
         mensaje: r.repartido ? "Albarán apuntado y repartido." : "Albarán apuntado. Falta decir de qué parcela salió (repartir_albaran).",
         campana: r.campana,
-        reparto: r.reparto.map((l) => ({ variedad: l.variedad, kg: l.kg, sitio: l.zona_id ? "parcela" : l.parcela ?? (l.finca_id ? "finca" : "sin parcela") })),
+        reparto: r.reparto.map((l) => ({
+          variedad: l.variedad,
+          kg: l.kg,
+          sitio: l.parcela_id || l.zona_id ? "parcela" : (l.parcela ?? (l.finca_id ? "finca" : "sin parcela")),
+        })),
         campana_hasta_hoy: { kg: t.kg, albaranes: t.albaranes, kg_sin_repartir: t.kgSinRepartir },
       });
     },
@@ -1314,29 +1409,10 @@ export function registrarHerramientas(servidor: McpServer, ctx: ContextoAgente) 
       if (p) return p;
       if (a.fecha_desde && a.fecha_hasta && a.fecha_hasta < a.fecha_desde)
         return fallo("La fecha final va antes que la inicial.");
-      let fincaId: string | null = null;
-      let zonaId: string | null = null;
-      let parcela: string | null = null;
-      if (a.lugar) {
-        const { filas, error } = await resolverLugar(supabase, a.lugar);
-        if (error) return fallo(`No se pudo buscar el sitio: ${error}`);
-        const zonas = filas.filter((f) => f.tipo === "zona");
-        const fincasL = filas.filter((f) => f.tipo === "finca");
-        if (zonas.length === 1) {
-          zonaId = zonas[0].id;
-          fincaId = zonas[0].finca_id;
-        } else if (zonas.length === 0 && fincasL.length === 1) {
-          fincaId = fincasL[0].id;
-        } else if (zonas.length > 1) {
-          // Varias zonas con ese nombre (p. ej. «alta» y «baja»): se guarda el nombre tal cual, en su finca si es una sola.
-          const fincasZ = new Set(zonas.map((z) => z.finca_id));
-          fincaId = fincasZ.size === 1 ? zonas[0].finca_id : null;
-          parcela = a.lugar;
-        } else {
-          parcela = a.lugar;
-        }
-      }
-      if (a.desglose && !zonaId && !fincaId && !parcela) return fallo("Para el reparto por parcela, di de qué parcela es.");
+      const { sitio, error: errorSitio } = await resolverSitio(supabase, a.lugar);
+      if (errorSitio) return fallo(errorSitio);
+      const { finca_id: fincaId, zona_id: zonaId, parcela_id: parcelaId, parcela } = sitio;
+      if (a.desglose && !parcelaId && !zonaId && !fincaId && !parcela) return fallo("Para el reparto por parcela, di de qué parcela es.");
       const { data, error } = await supabase
         .from("cosecha")
         .insert({
@@ -1345,6 +1421,7 @@ export function registrarHerramientas(servidor: McpServer, ctx: ContextoAgente) 
           variedad: a.variedad,
           finca_id: fincaId,
           zona_id: zonaId,
+          parcela_id: parcelaId,
           parcela,
           superficie_ha: a.superficie_ha ?? null,
           kg: a.kg,
@@ -1364,7 +1441,7 @@ export function registrarHerramientas(servidor: McpServer, ctx: ContextoAgente) 
         guardado: true,
         id: data.id,
         mensaje: a.desglose ? "Reparto por parcela apuntado." : "Venta apuntada en la cosecha.",
-        donde: zonaId ? "en su parcela" : parcela ? `parcela «${parcela}»` : fincaId ? "en su finca" : "sin parcela",
+        donde: parcelaId || zonaId ? "en su parcela" : parcela ? `parcela «${parcela}»` : fincaId ? "en su finca" : "sin parcela",
       });
     },
   );

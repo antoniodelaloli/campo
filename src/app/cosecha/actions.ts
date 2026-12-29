@@ -16,6 +16,14 @@ export type EstadoFormCosecha = {
   intento?: number;
 };
 
+/** El desplegable de parcela trae «p:<id>» (parcela agrícola) o «z:<id>» (zona). */
+function lugarDeForm(formData: FormData) {
+  const v = String(formData.get("lugar") ?? "");
+  const [tipo, id] = v.split(":");
+  const ok = /^[0-9a-f-]{36}$/i.test(id ?? "");
+  return { parcela_id: ok && tipo === "p" ? id : null, zona_id: ok && tipo === "z" ? id : null };
+}
+
 /** «1.234,5», «11.020» o «1234.5» → número; vacío → null; otra cosa → NaN. */
 function numero(v: FormDataEntryValue | null) {
   const t = String(v ?? "").trim().replace(/\s|€|kg/gi, "");
@@ -34,7 +42,7 @@ export async function apuntarCosecha(_prev: EstadoFormCosecha, formData: FormDat
 
   const campana = String(formData.get("campana") ?? "").trim();
   const variedad = String(formData.get("variedad") ?? "").trim();
-  const zonaId = String(formData.get("zona") ?? "");
+  const { parcela_id: parcelaId, zona_id: zonaId } = lugarDeForm(formData);
   const fincaId = String(formData.get("finca") ?? "");
   const parcela = String(formData.get("parcela") ?? "").trim();
   const nivel = formData.get("desglose") === "si" ? "parcela" : "variedad";
@@ -59,14 +67,15 @@ export async function apuntarCosecha(_prev: EstadoFormCosecha, formData: FormDat
   }
   if ((desde && !esFechaISO(desde)) || (hasta && !esFechaISO(hasta))) return { ok: false, mensaje: "Revisa las fechas." };
   if (desde && hasta && hasta < desde) return { ok: false, mensaje: "La fecha final va antes que la inicial." };
-  if (nivel === "parcela" && !zonaId && !parcela && !fincaId)
+  if (nivel === "parcela" && !parcelaId && !zonaId && !parcela && !fincaId)
     return { ok: false, mensaje: "Para el desglose por parcela, di de qué parcela es." };
 
   const { error } = await supabase.from("cosecha").insert({
     campana,
     nivel,
     variedad,
-    zona_id: zonaId || null,
+    zona_id: zonaId,
+    parcela_id: parcelaId,
     finca_id: fincaId || null,
     parcela: parcela || null,
     superficie_ha: superficie,
@@ -121,13 +130,13 @@ export async function apuntarAlbaranWeb(_prev: EstadoFormCosecha, formData: Form
   const kg = numero(formData.get("kg"));
   const variedad = String(formData.get("variedad") ?? "").trim();
   const comprador = String(formData.get("comprador") ?? "").trim();
-  const zonaId = String(formData.get("zona") ?? "");
+  const { parcela_id: parcelaId, zona_id: zonaId } = lugarDeForm(formData);
   const fincaId = String(formData.get("finca") ?? "");
   const notas = String(formData.get("notas") ?? "").trim();
   const aunque = formData.get("aunque") === "si";
 
   const valores = Object.fromEntries(
-    ["numero", "fecha", "kg", "variedad", "comprador", "zona", "finca", "notas"].map((k) => [k, String(formData.get(k) ?? "")]),
+    ["numero", "fecha", "kg", "variedad", "comprador", "lugar", "finca", "notas"].map((k) => [k, String(formData.get(k) ?? "")]),
   );
   const falla = (mensaje: string): EstadoFormCosecha => ({ ok: false, mensaje, valores, intento: Date.now() });
 
@@ -143,7 +152,10 @@ export async function apuntarAlbaranWeb(_prev: EstadoFormCosecha, formData: Form
     variedad,
     comprador: comprador || null,
     notas: notas || null,
-    reparto: zonaId || fincaId ? [{ sitio: { zona_id: zonaId || null, finca_id: fincaId || null, parcela: null }, variedad, kg }] : null,
+    reparto:
+      parcelaId || zonaId || fincaId
+        ? [{ sitio: { parcela_id: parcelaId, zona_id: zonaId, finca_id: fincaId || null, parcela: null }, variedad, kg }]
+        : null,
     origen: "app",
     aunqueSeRepita: aunque,
   });

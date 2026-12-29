@@ -102,6 +102,11 @@ export async function CosechaSencilla({ campanaPedida }: { campanaPedida: string
   const apuntes = filas.filter((f) => f.campana === campana);
   const nombreFinca = new Map(fincas.map((f) => [f.id, f.nombre]));
   const nombreZona = new Map(zonas.map((z) => [z.id, z.nombre]));
+  const nombreParcela = new Map(datos.parcelas.map((p) => [p.id, p.nombre]));
+  // Los desplegables van por parcela agrícola; si aún no hay parcelas, por zona.
+  const lugares = datos.parcelas.length
+    ? datos.parcelas.map((p) => ({ valor: `p:${p.id}`, nombre: p.nombre, finca_id: p.finca_id, finca: nombreFinca.get(p.finca_id) ?? "" }))
+    : zonas.map((z) => ({ valor: `z:${z.id}`, nombre: z.nombre, finca_id: z.finca_id, finca: nombreFinca.get(z.finca_id) ?? "" }));
   const color = new Map(comp.lineas.map((l, i) => [l.variedad.toLowerCase(), COLORES[i % COLORES.length]]));
   const colorDe = (v: string) => color.get(v.toLowerCase()) ?? COLORES[0];
 
@@ -330,8 +335,9 @@ export async function CosechaSencilla({ campanaPedida }: { campanaPedida: string
                           <div className="flex flex-wrap items-center gap-1.5">
                             <b>{p.parcela}</b>
                             {p.finca && <ChipFinca nombre={p.finca} />}
+                            {p.plantones && <Chip tono="ambar">plantones</Chip>}
                           </div>
-                          {p.trozos > 1 && <div className="text-tinta-suave">{p.trozos} trozos sumados</div>}
+                          {p.plantones && <div className="text-tinta-suave">no cuenta para el rendimiento</div>}
                         </td>
                         <td className="py-1.5 pr-2">{p.variedad}</td>
                         <td className="py-1.5 pl-2 text-right">{formatoNumero(p.kg)}</td>
@@ -349,7 +355,8 @@ export async function CosechaSencilla({ campanaPedida }: { campanaPedida: string
               </div>
             )}
             <p className="text-xs text-tinta-suave">
-              kg/árbol solo donde se sabe cuántos árboles hay. Con albaranes, los kilos salen de su reparto por parcela; los
+              Por parcela agrícola: los sectores de riego de una misma parcela van juntos. Los plantones no cuentan para el
+              rendimiento. kg/árbol solo donde se sabe cuántos árboles hay. Con albaranes, los kilos salen de su reparto por parcela; los
               albaranes sin repartir no salen aquí.
             </p>
           </Panel>
@@ -387,7 +394,11 @@ export async function CosechaSencilla({ campanaPedida }: { campanaPedida: string
                           <div className="flex flex-col gap-0.5">
                             {a.reparto.map((l) => (
                               <span key={l.id}>
-                                {(l.zona_id && nombreZona.get(l.zona_id)) || l.parcela || (l.finca_id && `toda ${nombreFinca.get(l.finca_id)}`) || "sin parcela"}
+                                {(l.parcela_id && nombreParcela.get(l.parcela_id)) ||
+                                  (l.zona_id && nombreZona.get(l.zona_id)) ||
+                                  l.parcela ||
+                                  (l.finca_id && `toda ${nombreFinca.get(l.finca_id)}`) ||
+                                  "sin parcela"}
                                 {" · "}
                                 {l.variedad}
                                 {a.reparto.length > 1 && ` · ${formatoNumero(l.kg)} kg`}
@@ -433,7 +444,7 @@ export async function CosechaSencilla({ campanaPedida }: { campanaPedida: string
                   variedades={comp.lineas.map((l) => l.variedad).filter((v) => v !== "Sin variedad")}
                   compradores={[...new Set(datos.albaranes.map((a) => a.comprador).filter((c): c is string => !!c))]}
                   fincas={fincas}
-                  zonas={zonas.map((z) => ({ id: z.id, nombre: z.nombre, finca_id: z.finca_id, finca: nombreFinca.get(z.finca_id) ?? "" }))}
+                  lugares={lugares}
                 />
               </div>
             </details>
@@ -452,7 +463,7 @@ export async function CosechaSencilla({ campanaPedida }: { campanaPedida: string
             campanas={campanas}
             variedades={comp.lineas.map((l) => l.variedad)}
             fincas={fincas}
-            zonas={zonas.map((z) => ({ id: z.id, nombre: z.nombre, finca_id: z.finca_id, finca: nombreFinca.get(z.finca_id) ?? "" }))}
+            lugares={lugares}
           />
         </Panel>
       )}

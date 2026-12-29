@@ -1,12 +1,12 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { normalizar } from "@/lib/texto";
-import { campanaDeFecha } from "@/lib/cosecha-tabla";
+import { campanaDeFecha, claveVariedad } from "@/lib/cosecha-tabla";
 
 // Albaranes de recolección de la versión sencilla (migración 0032): apuntar,
 // repartir por parcela y anular. Lo usan el conector y la pantalla de Cosecha.
 // Nada se borra: un reparto nuevo anula el anterior; un albarán mal apuntado se anula.
 
-export type Sitio = { finca_id: string | null; zona_id: string | null; parcela: string | null };
+export type Sitio = { finca_id: string | null; zona_id: string | null; parcela_id: string | null; parcela: string | null };
 
 export type LineaRepartoEntrada = { lugar?: string | null; sitio?: Sitio | null; variedad?: string | null; kg: number };
 
@@ -19,27 +19,63 @@ export function claveNumero(numero: string) {
   return numero.trim().toLowerCase().replace(/\s+/g, "").replace(/^0+(?=\d)/, "");
 }
 
-/** De «Alcalá», «Haza Paco» o «La Banda» a su zona o finca. Si no se encuentra, se guarda el nombre tal cual. */
+type FilaParcela = { id: string; finca_id: string; nombre: string; alias: string[] | null };
+
+const claveSitio = (v: string) => normalizar(v).replace(/\s+/g, " ").trim();
+
+/**
+ * De «Alcalá», «Haza Paco» o «La Banda» a su parcela agrícola, su zona o su finca.
+ * La parcela manda: «Haza Paco» es una parcela aunque la rieguen dos sectores
+ * (alta y baja). Si no se encuentra nada, se guarda el nombre tal cual.
+ */
 export async function resolverSitio(supabase: SupabaseClient, lugar: string | null | undefined) {
-  const vacio: Sitio = { finca_id: null, zona_id: null, parcela: null };
+  const vacio: Sitio = { finca_id: null, zona_id: null, parcela_id: null, parcela: null };
   if (!lugar?.trim()) return { sitio: vacio, error: null as string | null };
-  const { data, error } = await supabase.rpc("resolver_ubicacion", { q: lugar.trim() });
+  const texto = lugar.trim();
+  const k = claveSitio(texto);
+
+  // 1. Una parcela con ese nombre o apodo
+  const { data: dp } = await supabase.from("parcelas").select("id, finca_id, nombre, alias").eq("activa", true);
+  const parcelas = (dp ?? []) as FilaParcela[];
+  const iguales = parcelas.filter((p) => [p.nombre, ...(p.alias ?? [])].some((n) => claveSitio(n) === k));
+  if (iguales.length === 1) return { sitio: { ...vacio, finca_id: iguales[0].finca_id, parcela_id: iguales[0].id }, error: null };
+
+  // 2. Zonas o sectores (y su parcela)
+  const { data, error } = await supabase.rpc("resolver_ubicacion", { q: texto });
   if (error) return { sitio: vacio, error: `No se pudo buscar el sitio: ${error.message}` };
   const filas = (data ?? []) as FilaLugar[];
   const zonas = filas.filter((f) => f.tipo === "zona");
   const fincas = filas.filter((f) => f.tipo === "finca");
-  if (zonas.length === 1) return { sitio: { finca_id: zonas[0].finca_id, zona_id: zonas[0].id, parcela: null }, error: null };
-  if (zonas.length === 0 && fincas.length === 1) return { sitio: { finca_id: fincas[0].id, zona_id: null, parcela: null }, error: null };
-  if (zonas.length > 1) {
-    // Varias zonas con ese nombre (p. ej. «alta» y «baja»): el nombre tal cual, en su finca si es una sola.
-    const fincasZ = new Set(zonas.map((z) => z.finca_id));
-    return { sitio: { finca_id: fincasZ.size === 1 ? zonas[0].finca_id : null, zona_id: null, parcela: lugar.trim() }, error: null };
+  const parcelaDeZona = new Map<string, string | null>();
+  if (zonas.length) {
+    const { data: dz } = await supabase.from("zonas").select("id, parcela_id").in("id", zonas.map((z) => z.id));
+    for (const z of (dz ?? []) as { id: string; parcela_id: string | null }[]) parcelaDeZona.set(z.id, z.parcela_id);
   }
-  return { sitio: { ...vacio, parcela: lugar.trim() }, error: null };
-}
+  if (zonas.length === 1)
+    return {
+      sitio: { ...vacio, finca_id: zonas[0].finca_id, zona_id: zonas[0].id, parcela_id: parcelaDeZona.get(zonas[0].id) ?? null },
+      error: null,
+    };
+  if (zonas.length > 1) {
+    // Varias zonas de la misma parcela (p. ej. «alta» y «baja»): la parcela.
+    const deParcela = new Set(zonas.map((z) => parcelaDeZona.get(z.id) ?? null));
+    if (deParcela.size === 1 && !deParcela.has(null)) {
+      const pid = [...deParcela][0]!;
+      return { sitio: { ...vacio, finca_id: zonas[0].finca_id, parcela_id: pid }, error: null };
+    }
+  }
 
-/** Clave para casar variedades: sin acentos ni mayúsculas y sin la «s» del plural («Navelinas» = «Navelina»). */
-const claveVariedad = (v: string) => normalizar(v).replace(/(\p{L})s\b/gu, "$1").replace(/\s+/g, " ").trim();
+  // 3. Una parcela cuyo nombre empieza igual («Haza Paco alta» → Haza Paco)
+  const empiezan = parcelas.filter((p) => k.startsWith(`${claveSitio(p.nombre)} `));
+  if (empiezan.length === 1) return { sitio: { ...vacio, finca_id: empiezan[0].finca_id, parcela_id: empiezan[0].id }, error: null };
+
+  if (zonas.length === 0 && fincas.length === 1) return { sitio: { ...vacio, finca_id: fincas[0].id }, error: null };
+  if (zonas.length > 1) {
+    const fincasZ = new Set(zonas.map((z) => z.finca_id));
+    return { sitio: { ...vacio, finca_id: fincasZ.size === 1 ? zonas[0].finca_id : null, parcela: texto }, error: null };
+  }
+  return { sitio: { ...vacio, parcela: texto }, error: null };
+}
 
 /**
  * Pone la variedad como ya está escrita en la app («navelinas» → «Navelina»,

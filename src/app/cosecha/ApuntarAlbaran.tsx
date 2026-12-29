@@ -6,7 +6,8 @@ import { apuntarAlbaranWeb, type EstadoFormCosecha } from "./actions";
 const inicial: EstadoFormCosecha = { ok: false, mensaje: null };
 
 type Opcion = { id: string; nombre: string };
-type OpcionZona = Opcion & { finca_id: string; finca: string };
+/** Parcela agrícola («p:<id>») o, si no hay parcelas, zona («z:<id>»). */
+export type OpcionLugar = { valor: string; nombre: string; finca_id: string; finca: string };
 
 /** «Apuntar un albarán»: un camión de una parcela. Los repartos entre varias parcelas, desde el asistente. */
 export function ApuntarAlbaran({
@@ -14,18 +15,18 @@ export function ApuntarAlbaran({
   variedades,
   compradores,
   fincas,
-  zonas,
+  lugares,
 }: {
   hoy: string;
   variedades: string[];
   compradores: string[];
   fincas: Opcion[];
-  zonas: OpcionZona[];
+  lugares: OpcionLugar[];
 }) {
   const [estado, accion, pendiente] = useActionState(apuntarAlbaranWeb, inicial);
   const v = estado.ok ? {} : (estado.valores ?? {});
-  const [zona, setZona] = useState("");
-  const fincaDeZona = zonas.find((z) => z.id === zona)?.finca_id ?? "";
+  const [zona, setZona] = useState(v?.lugar ?? "");
+  const fincaDeZona = lugares.find((l) => l.valor === zona)?.finca_id ?? "";
   const repetido = !estado.ok && /Si es otro distinto/.test(estado.mensaje ?? "");
 
   return (
@@ -54,11 +55,11 @@ export function ApuntarAlbaran({
         </label>
         <label className="flex flex-col gap-1 text-sm font-bold">
           Parcela
-          <select name="zona" className="campo" value={zona} onChange={(e) => setZona(e.target.value)}>
+          <select name="lugar" className="campo" value={zona} onChange={(e) => setZona(e.target.value)}>
             <option value="">Sin decir / varias</option>
-            {zonas.map((z) => (
-              <option key={z.id} value={z.id}>
-                {z.nombre} · {z.finca}
+            {lugares.map((l) => (
+              <option key={l.valor} value={l.valor}>
+                {l.nombre} · {l.finca}
               </option>
             ))}
           </select>
